@@ -76,12 +76,12 @@ fun ChannelSettingsScreen(
     var requireEachLaunch by remember { mutableStateOf(AppLockManager.isRequireEachLaunch(context)) }
     val currentProject by viewModel.currentProject.collectAsState()
 
-    var channelName by remember { mutableStateOf(currentProject.channelName) }
-    var channelTagline by remember { mutableStateOf(currentProject.channelTagline) }
-    var reporterName by remember { mutableStateOf(currentProject.reporterName) }
-    var reporterRole by remember { mutableStateOf(currentProject.reporterRole) }
-    var location by remember { mutableStateOf(currentProject.location) }
-    var selectedColorHex by remember { mutableStateOf(currentProject.themeColorHex) }
+    var channelName by remember(currentProject.id) { mutableStateOf(currentProject.channelName) }
+    var channelTagline by remember(currentProject.id) { mutableStateOf(currentProject.channelTagline) }
+    var reporterName by remember(currentProject.id) { mutableStateOf(currentProject.reporterName) }
+    var reporterRole by remember(currentProject.id) { mutableStateOf(currentProject.reporterRole) }
+    var location by remember(currentProject.id) { mutableStateOf(currentProject.location) }
+    var selectedColorHex by remember(currentProject.id) { mutableStateOf(currentProject.themeColorHex) }
 
     val colorPresets = listOf(
         NewsColorPreset("राष्ट्रीय लाल", "#C62828"),

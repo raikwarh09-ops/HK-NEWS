@@ -14,6 +14,8 @@ import com.example.ui.components.NewsAnimationTheme
 import com.example.util.GalleryMediaSaver
 import com.example.util.NewsVideoCompositor
 import com.example.data.db.AppDatabase
+import com.example.data.model.BreakingNewsItem
+import com.example.data.model.BreakingNewsManager
 import com.example.data.model.HindiHeadlineTemplate
 import com.example.data.model.HindiTeleprompterPreset
 import com.example.data.model.NewsProject
@@ -276,7 +278,11 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
                 audioPitch = suggestedPitch
             )
         }
-        _userMessage.value = "🎙️ वॉइस इफ़ेक्ट लागू: $effect (${(suggestedPitch * 100).toInt()}% पिच)"
+        _userMessage.value = when {
+            effect == "NORMAL" -> "🎙️ सामान्य (Normal) आवाज़ सक्रिय"
+            effect.startsWith("CHATGPT_") -> "🤖 $effect वॉइस इफ़ेक्ट चालू! (${(suggestedPitch * 100).toInt()}% पिच)"
+            else -> "🎙️ वॉइस इफ़ेक्ट चालू: $effect (${(suggestedPitch * 100).toInt()}% पिच)"
+        }
     }
 
     fun updateVoicePitch(pitch: Float) {
@@ -298,13 +304,27 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setSelectedTrack(track: String) {
         _selectedTrack.value = track
-        _kinemasterInspectorTab.value = when (track) {
-            "AUDIO" -> 3
-            "LAYER_OVERLAY" -> 6
-            "HANDWRITING" -> 9
-            else -> 0
+        when (track) {
+            "AUDIO" -> {
+                _kinemasterInspectorTab.value = 3
+                _isKinemasterInspectorOpen.value = true
+            }
+            "LAYER_OVERLAY" -> {
+                _kinemasterInspectorTab.value = 6
+                _isKinemasterInspectorOpen.value = true
+            }
+            "HANDWRITING" -> {
+                _kinemasterInspectorTab.value = 9
+                _isKinemasterInspectorOpen.value = true
+            }
+            "MAIN_VIDEO" -> {
+                _kinemasterInspectorTab.value = 0
+                _isKinemasterInspectorOpen.value = true
+            }
+            else -> {
+                _isKinemasterInspectorOpen.value = false
+            }
         }
-        _isKinemasterInspectorOpen.value = true
     }
 
     fun setKinemasterInspectorOpen(open: Boolean) {
@@ -562,12 +582,28 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             try {
                 voiceRecorder?.stop()
+            } catch (_: Exception) {}
+            try {
                 voiceRecorder?.release()
             } catch (_: Exception) {}
             voiceRecorder = null
             _isVoiceRecording.value = false
-            _selectedTrack.value = "AUDIO"
-            _userMessage.value = "✅ वॉइसओवर रिकॉर्डिंग पूरी हुई और ऑडियो ट्रैक में जोड़ी गई!"
+            val savedFile = voiceOutputFile
+            if (savedFile != null && savedFile.exists() && savedFile.length() > 0L) {
+                val uriStr = Uri.fromFile(savedFile).toString()
+                pushUndoState()
+                _currentProject.update {
+                    it.copy(
+                        voiceLayerUri = uriStr,
+                        voiceLayerVolume = if (it.voiceLayerVolume <= 0.05f) 1.0f else it.voiceLayerVolume
+                    )
+                }
+                _selectedTrack.value = "VOICE_LAYER"
+                _userMessage.value = "✅ वॉइसओवर रिकॉर्ड होकर वॉइस लेयर में जुड़ गया!"
+            } else {
+                _selectedTrack.value = "AUDIO"
+                _userMessage.value = "🎙️ रिकॉर्डिंग सेव नहीं हो सकी, कृपया दोबारा प्रयास करें।"
+            }
             NewsAudioEffects.playTickerBeep()
         }
     }
@@ -575,9 +611,15 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         super.onCleared()
         try {
+            if (_isVoiceRecording.value) {
+                voiceRecorder?.stop()
+            }
+        } catch (_: Exception) {}
+        try {
             voiceRecorder?.release()
         } catch (_: Exception) {}
         voiceRecorder = null
+        _isVoiceRecording.value = false
     }
 
     fun captureFrame(context: Context) {
@@ -655,9 +697,14 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
                 _userMessage.value = "📑 हेडलाइन लेयर डुप्लिकेट की गई"
             }
             "MAIN_VIDEO" -> {
+                val primaryUriStr = _currentProject.value.mediaUri ?: _customMediaUri.value?.toString()
+                val parsedUri = primaryUriStr?.takeIf { it.isNotBlank() }?.let {
+                    try { Uri.parse(it) } catch (_: Exception) { null }
+                }
+                _secondaryMediaUri.value = parsedUri
                 _currentProject.update {
                     it.copy(
-                        secondaryMediaUri = it.mediaUri,
+                        secondaryMediaUri = primaryUriStr,
                         layoutMode = "PIP_CORNER"
                     )
                 }
@@ -682,13 +729,48 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
                 _userMessage.value = "🗑️ हेडलाइन व टिकर लेयर हटाई गई"
             }
             "MAIN_VIDEO" -> {
+                _customMediaUri.value = null
+                _splitPointRatio.value = null
+                _currentProject.update { it.copy(mediaUri = null) }
+                _backgroundSource.value = BackgroundSource.VIRTUAL_STUDIO
+                _userMessage.value = "🗑️ मुख्य वीडियो/फ़ोटो लेयर हटाई गई"
+            }
+            "PIP_VIDEO" -> {
+                _secondaryMediaUri.value = null
                 _currentProject.update {
                     it.copy(
-                        mediaUri = null
+                        secondaryMediaUri = null,
+                        layoutMode = "FULLSCREEN"
                     )
                 }
-                _backgroundSource.value = BackgroundSource.VIRTUAL_STUDIO
-                _userMessage.value = "🗑️ मुख्य मीडिया क्लिप हटाई गई"
+                _selectedTrack.value = "MAIN_VIDEO"
+                _userMessage.value = "🗑️ वीडियो में वीडियो (PIP/Split) लेयर हटाई गई"
+            }
+            "PHOTO_LAYER" -> {
+                _currentProject.update {
+                    it.copy(
+                        photoOverlayUri = null,
+                        photoOverlayOffsetX = 0f,
+                        photoOverlayOffsetY = 0f,
+                        photoOverlayScale = 1.0f,
+                        photoOverlayOpacity = 1.0f
+                    )
+                }
+                _selectedTrack.value = "MAIN_VIDEO"
+                _userMessage.value = "🗑️ वीडियो में फ़ोटो लेयर हटाई गई"
+            }
+            "VOICE_LAYER" -> {
+                _currentProject.update { it.copy(voiceLayerUri = null) }
+                _selectedTrack.value = "AUDIO"
+                _userMessage.value = "🗑️ वॉइस ऑडियो लेयर हटाई गई"
+            }
+            "HANDWRITING" -> {
+                _currentProject.update { it.copy(handwritingStrokes = "") }
+                _userMessage.value = "🗑️ हैंडराइटिंग लेयर साफ़ की गई"
+            }
+            "LOGO" -> {
+                _currentProject.update { it.copy(showLogo = false) }
+                _userMessage.value = "🗑️ चैनल लोगो लेयर बंद की गई"
             }
             "AUDIO" -> {
                 _currentProject.update {
@@ -709,11 +791,23 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
         _currentProject.update {
             it.copy(
                 keyframeEnabled = true,
+                keyframeData = "${timeMs}:${scale}:${opacity}",
                 logoScale = scale,
                 logoOpacity = opacity
             )
         }
         _userMessage.value = "🔑 कीफ़्रेम सहेजा गया: समय ${timeMs / 1000}s पर आकार ${(scale * 100).toInt()}%"
+    }
+
+    fun clearKeyframe() {
+        pushUndoState()
+        _currentProject.update {
+            it.copy(
+                keyframeEnabled = false,
+                keyframeData = ""
+            )
+        }
+        _userMessage.value = "🗑️ कीफ़्रेम एनिमेशन हटाया गया"
     }
 
     fun saveHandwritingStrokes(strokeCount: Int) {
@@ -834,7 +928,11 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
             var resultUri: Uri? = null
             var wasCancelled = false
             try {
-                val customUri = _customMediaUri.value
+                val customUri = if (_backgroundSource.value == BackgroundSource.GALLERY_MEDIA) {
+                    _customMediaUri.value
+                } else {
+                    null
+                }
                 val mime = customUri?.let {
                     try { context.contentResolver.getType(it) } catch (_: Exception) { null }
                 }
@@ -924,6 +1022,7 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
                 "LOCATION" -> current.copy(locationOffsetX = current.locationOffsetX + dx, locationOffsetY = current.locationOffsetY + dy)
                 "CLOCK" -> current.copy(clockOffsetX = current.clockOffsetX + dx, clockOffsetY = current.clockOffsetY + dy)
                 "STICKERS" -> current.copy(stickersOffsetX = current.stickersOffsetX + dx, stickersOffsetY = current.stickersOffsetY + dy)
+                "PHOTO_OVERLAY" -> current.copy(photoOverlayOffsetX = current.photoOverlayOffsetX + dx, photoOverlayOffsetY = current.photoOverlayOffsetY + dy)
                 else -> current
             }
         }
@@ -940,6 +1039,7 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
                 "LOCATION" -> current.copy(locationOffsetX = offsetX, locationOffsetY = offsetY)
                 "CLOCK" -> current.copy(clockOffsetX = offsetX, clockOffsetY = offsetY)
                 "STICKERS" -> current.copy(stickersOffsetX = offsetX, stickersOffsetY = offsetY)
+                "PHOTO_OVERLAY" -> current.copy(photoOverlayOffsetX = offsetX, photoOverlayOffsetY = offsetY)
                 else -> current
             }
         }
@@ -956,6 +1056,7 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
                 locationOffsetX = 0f, locationOffsetY = 0f,
                 clockOffsetX = 0f, clockOffsetY = 0f,
                 stickersOffsetX = 0f, stickersOffsetY = 0f,
+                photoOverlayOffsetX = 0f, photoOverlayOffsetY = 0f,
                 headlineScale = 1.0f,
                 tickerScale = 1.0f,
                 reporterScale = 1.0f,
@@ -992,6 +1093,7 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
                 "REPORTER" -> current.copy(reporterScale = clamped)
                 "LIVE_BADGE" -> current.copy(liveBadgeScale = clamped)
                 "CLOCK" -> current.copy(clockScale = clamped)
+                "PHOTO_OVERLAY" -> current.copy(photoOverlayScale = scale.coerceIn(0.4f, 2.2f))
                 else -> current
             }
         }
@@ -1033,6 +1135,221 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updateTicker(newTicker: String) {
         _currentProject.update { it.copy(tickerText = newTicker) }
+    }
+
+    // ================= MULTIPLE BREAKING NEWS QUEUE & EFFECTS =================
+
+    fun toggleMultiBreakingEnabled(enabled: Boolean? = null) {
+        pushUndoState()
+        _currentProject.update { cur ->
+            val next = enabled ?: !cur.multiBreakingEnabled
+            if (next) {
+                val existing = BreakingNewsManager.parseItems(cur.multiBreakingListJson)
+                val seededList = if (existing.isEmpty()) {
+                    val item1 = BreakingNewsItem(
+                        id = "bn_${System.currentTimeMillis()}_1",
+                        category = cur.category.ifBlank { "ब्रेकिंग न्यूज़" },
+                        headline = cur.headline.ifBlank { "ताज़ा बड़ी ख़बर: देखें विशेष रिपोर्ट" },
+                        subHeadline = cur.subHeadline,
+                        tickerText = cur.tickerText
+                    )
+                    val secondTpl = headlineTemplates.firstOrNull { it.headline != cur.headline }
+                    val item2 = BreakingNewsItem(
+                        id = "bn_${System.currentTimeMillis()}_2",
+                        category = secondTpl?.category ?: "विशेष ख़बर",
+                        headline = secondTpl?.headline ?: "शहर में सुरक्षा व्यवस्था चाक-चौबंद: प्रशासन अलर्ट",
+                        subHeadline = secondTpl?.subHeadline ?: "पल-पल की हर अपडेट सबसे पहले H.K NEWS पर",
+                        tickerText = secondTpl?.defaultTicker ?: cur.tickerText
+                    )
+                    listOf(item1, item2)
+                } else {
+                    existing
+                }
+                cur.copy(
+                    multiBreakingEnabled = true,
+                    multiBreakingListJson = BreakingNewsManager.serializeItems(seededList),
+                    multiBreakingActiveIndex = cur.multiBreakingActiveIndex.coerceIn(0, seededList.size - 1)
+                )
+            } else {
+                cur.copy(multiBreakingEnabled = false)
+            }
+        }
+        val activeNow = _currentProject.value.multiBreakingEnabled
+        if (activeNow) {
+            triggerBreakingFlash()
+            if (_currentProject.value.breakingSirenFlashOnSwitch) {
+                NewsAudioEffects.playBreakingNewsStinger()
+            }
+            _userMessage.value = "🚨 एक से अधिक ब्रेकिंग न्यूज़ मोड चालू (${BreakingNewsManager.parseItems(_currentProject.value.multiBreakingListJson).size} ख़बरें)!"
+        } else {
+            _userMessage.value = "सिर्फ़ मुख्य ब्रेकिंग न्यूज़ मोड चालू"
+        }
+    }
+
+    fun addBreakingNewsItem(
+        category: String,
+        headline: String,
+        subHeadline: String = "",
+        tickerText: String = ""
+    ) {
+        val cleanHeadline = headline.trim()
+        if (cleanHeadline.isEmpty()) {
+            _userMessage.value = "कृपया ब्रेकिंग न्यूज़ हेडलाइन लिखें"
+            return
+        }
+        pushUndoState()
+        val cur = _currentProject.value
+        val list = BreakingNewsManager.parseItems(cur.multiBreakingListJson).toMutableList()
+        if (list.isEmpty() && cur.headline.isNotBlank()) {
+            list.add(
+                BreakingNewsItem(
+                    id = "bn_${System.currentTimeMillis()}_base",
+                    category = cur.category.ifBlank { "ब्रेकिंग न्यूज़" },
+                    headline = cur.headline,
+                    subHeadline = cur.subHeadline,
+                    tickerText = cur.tickerText
+                )
+            )
+        }
+        val newItem = BreakingNewsItem(
+            id = "bn_${System.currentTimeMillis()}_${list.size + 1}",
+            category = category.ifBlank { "ब्रेकिंग न्यूज़" },
+            headline = cleanHeadline,
+            subHeadline = subHeadline.trim(),
+            tickerText = tickerText.trim().ifBlank { cur.tickerText }
+        )
+        list.add(newItem)
+        _currentProject.update {
+            it.copy(
+                multiBreakingEnabled = true,
+                multiBreakingListJson = BreakingNewsManager.serializeItems(list),
+                multiBreakingActiveIndex = list.lastIndex
+            )
+        }
+        triggerBreakingFlash()
+        if (_currentProject.value.breakingSirenFlashOnSwitch) {
+            NewsAudioEffects.playBreakingAlert()
+        }
+        _userMessage.value = "✅ ब्रेकिंग न्यूज़ #${list.size} कतार में जोड़ी गई!"
+    }
+
+    fun addCurrentHeadlineToBreakingQueue() {
+        val cur = _currentProject.value
+        addBreakingNewsItem(
+            category = cur.category,
+            headline = cur.headline,
+            subHeadline = cur.subHeadline,
+            tickerText = cur.tickerText
+        )
+    }
+
+    fun updateBreakingNewsItem(
+        index: Int,
+        category: String,
+        headline: String,
+        subHeadline: String,
+        tickerText: String
+    ) {
+        val cleanHeadline = headline.trim()
+        if (cleanHeadline.isEmpty()) return
+        pushUndoState()
+        val cur = _currentProject.value
+        val list = BreakingNewsManager.parseItems(cur.multiBreakingListJson).toMutableList()
+        if (index !in list.indices) return
+        val old = list[index]
+        list[index] = old.copy(
+            category = category.ifBlank { "ब्रेकिंग न्यूज़" },
+            headline = cleanHeadline,
+            subHeadline = subHeadline.trim(),
+            tickerText = tickerText.trim()
+        )
+        _currentProject.update {
+            val isEditingActive = index == it.multiBreakingActiveIndex
+            it.copy(
+                multiBreakingListJson = BreakingNewsManager.serializeItems(list),
+                category = if (isEditingActive) list[index].category else it.category,
+                headline = if (isEditingActive) list[index].headline else it.headline,
+                subHeadline = if (isEditingActive) list[index].subHeadline else it.subHeadline,
+                tickerText = if (isEditingActive && list[index].tickerText.isNotBlank()) list[index].tickerText else it.tickerText
+            )
+        }
+        _userMessage.value = "✏️ ब्रेकिंग न्यूज़ #${index + 1} अपडेट की गई!"
+    }
+
+    fun removeBreakingNewsItem(index: Int) {
+        pushUndoState()
+        val cur = _currentProject.value
+        val list = BreakingNewsManager.parseItems(cur.multiBreakingListJson).toMutableList()
+        if (index !in list.indices) return
+        list.removeAt(index)
+        val nextActive = if (list.isEmpty()) 0 else cur.multiBreakingActiveIndex.coerceIn(0, list.lastIndex)
+        _currentProject.update {
+            it.copy(
+                multiBreakingListJson = BreakingNewsManager.serializeItems(list),
+                multiBreakingActiveIndex = nextActive,
+                multiBreakingEnabled = if (list.isEmpty()) false else it.multiBreakingEnabled
+            )
+        }
+        _userMessage.value = "🗑️ ब्रेकिंग न्यूज़ #${index + 1} हटाई गई"
+    }
+
+    fun moveBreakingNewsItem(index: Int, moveUp: Boolean) {
+        val cur = _currentProject.value
+        val list = BreakingNewsManager.parseItems(cur.multiBreakingListJson).toMutableList()
+        val target = if (moveUp) index - 1 else index + 1
+        if (index !in list.indices || target !in list.indices) return
+        pushUndoState()
+        val item = list.removeAt(index)
+        list.add(target, item)
+        _currentProject.update {
+            it.copy(
+                multiBreakingListJson = BreakingNewsManager.serializeItems(list),
+                multiBreakingActiveIndex = target
+            )
+        }
+    }
+
+    fun selectBreakingNewsIndex(index: Int) {
+        val cur = _currentProject.value
+        val list = BreakingNewsManager.parseItems(cur.multiBreakingListJson)
+        if (index !in list.indices) return
+        val chosen = list[index]
+        _currentProject.update {
+            it.copy(
+                multiBreakingActiveIndex = index,
+                category = chosen.category,
+                headline = chosen.headline,
+                subHeadline = chosen.subHeadline,
+                tickerText = chosen.tickerText.ifBlank { it.tickerText }
+            )
+        }
+        triggerBreakingFlash()
+        if (cur.breakingSirenFlashOnSwitch) {
+            NewsAudioEffects.playBreakingAlert()
+        }
+        _userMessage.value = "🚨 सक्रिय ब्रेकिंग #${index + 1}/${list.size}: ${chosen.headline.take(26)}"
+    }
+
+    fun setMultiBreakingIntervalSec(seconds: Int) {
+        val clamped = seconds.coerceIn(2, 60)
+        _currentProject.update { it.copy(multiBreakingIntervalSec = clamped) }
+        _userMessage.value = "⏱️ ब्रेकिंग न्यूज़ बदलने का समय: हर ${clamped} सेकंड"
+    }
+
+    fun setBreakingEffectStyle(style: String) {
+        pushUndoState()
+        _currentProject.update { it.copy(breakingEffectStyle = style) }
+        triggerBreakingFlash()
+        if (_currentProject.value.breakingSirenFlashOnSwitch && style != "NONE") {
+            NewsAudioEffects.playBreakingNewsStinger()
+        }
+        _userMessage.value = "✨ ब्रेकिंग इफ़ेक्ट लागू: $style"
+    }
+
+    fun toggleBreakingSirenFlashOnSwitch(enabled: Boolean? = null) {
+        _currentProject.update { cur ->
+            cur.copy(breakingSirenFlashOnSwitch = enabled ?: !cur.breakingSirenFlashOnSwitch)
+        }
     }
 
     fun updateReporter(name: String, role: String, location: String) {
@@ -1249,8 +1566,119 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
         _secondaryMediaUri.value = uri
         _currentProject.update { it.copy(secondaryMediaUri = uri?.toString()) }
         if (uri != null) {
+            _selectedTrack.value = "PIP_VIDEO"
             _userMessage.value = "दूसरी वीडियो/इमेज फुटेज लोड हुई"
         }
+    }
+
+    fun setSecondaryVideoLayer(uri: Uri?) {
+        if (uri == null) return
+        pushUndoState()
+        _secondaryMediaUri.value = uri
+        _currentProject.update {
+            it.copy(
+                secondaryMediaUri = uri.toString(),
+                layoutMode = if (it.layoutMode == "FULLSCREEN") "PIP_CORNER" else it.layoutMode
+            )
+        }
+        _selectedTrack.value = "PIP_VIDEO"
+        _userMessage.value = "📺 वीडियो में वीडियो (PIP) लेयर जोड़ी गई!"
+    }
+
+    fun clearSecondaryMedia() {
+        pushUndoState()
+        _secondaryMediaUri.value = null
+        _currentProject.update {
+            it.copy(
+                secondaryMediaUri = null,
+                layoutMode = "FULLSCREEN"
+            )
+        }
+        if (_selectedTrack.value == "PIP_VIDEO") {
+            _selectedTrack.value = "MAIN_VIDEO"
+        }
+        _userMessage.value = "🗑️ दूसरी वीडियो / PIP लेयर हटाई गई"
+    }
+
+    fun updateSecondaryMediaVolume(volume: Float) {
+        _currentProject.update { it.copy(secondaryMediaVolume = volume.coerceIn(0f, 1f)) }
+    }
+
+    fun setPhotoOverlayUri(uri: Uri?) {
+        if (uri == null) return
+        pushUndoState()
+        _currentProject.update {
+            it.copy(
+                photoOverlayUri = uri.toString(),
+                photoOverlayOffsetX = 0f,
+                photoOverlayOffsetY = 0f,
+                photoOverlayScale = 1.0f,
+                photoOverlayOpacity = 1.0f
+            )
+        }
+        _selectedTrack.value = "PHOTO_LAYER"
+        _userMessage.value = "🖼️ वीडियो पर फ़ोटो लेयर जोड़ी गई! उंगली से कहीं भी सेट करें।"
+    }
+
+    fun updatePhotoOverlayStyle(scale: Float? = null, opacity: Float? = null) {
+        _currentProject.update {
+            it.copy(
+                photoOverlayScale = (scale ?: it.photoOverlayScale).coerceIn(0.4f, 2.2f),
+                photoOverlayOpacity = (opacity ?: it.photoOverlayOpacity).coerceIn(0.2f, 1.0f)
+            )
+        }
+    }
+
+    fun clearPhotoOverlay() {
+        pushUndoState()
+        _currentProject.update {
+            it.copy(
+                photoOverlayUri = null,
+                photoOverlayOffsetX = 0f,
+                photoOverlayOffsetY = 0f,
+                photoOverlayScale = 1.0f,
+                photoOverlayOpacity = 1.0f
+            )
+        }
+        if (_selectedTrack.value == "PHOTO_LAYER") {
+            _selectedTrack.value = "MAIN_VIDEO"
+        }
+        _userMessage.value = "🗑️ फ़ोटो लेयर हटाई गई"
+    }
+
+    fun setVoiceLayerUri(uri: Uri?) {
+        if (uri == null) return
+        pushUndoState()
+        _currentProject.update {
+            it.copy(
+                voiceLayerUri = uri.toString(),
+                voiceLayerVolume = if (it.voiceLayerVolume <= 0.05f) 1.0f else it.voiceLayerVolume
+            )
+        }
+        _selectedTrack.value = "VOICE_LAYER"
+        _userMessage.value = "🎙️ वॉइस ऑडियो लेयर जोड़ी गई!"
+    }
+
+    fun updateVoiceLayerVolume(volume: Float) {
+        _currentProject.update { it.copy(voiceLayerVolume = volume.coerceIn(0f, 1.5f)) }
+    }
+
+    fun clearVoiceLayer() {
+        pushUndoState()
+        _currentProject.update { it.copy(voiceLayerUri = null) }
+        if (_selectedTrack.value == "VOICE_LAYER") {
+            _selectedTrack.value = "AUDIO"
+        }
+        _userMessage.value = "🗑️ वॉइस लेयर हटाई गई"
+    }
+
+    fun clearPrimaryMedia() {
+        pushUndoState()
+        _customMediaUri.value = null
+        _splitPointRatio.value = null
+        _currentProject.update { it.copy(mediaUri = null) }
+        _backgroundSource.value = BackgroundSource.VIRTUAL_STUDIO
+        _userMessage.value = "🗑️ मुख्य वीडियो/फ़ोटो हटाया गया"
     }
 
     fun toggleOverlayElement(
@@ -1385,8 +1813,15 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun onCameraRecordingError(errorMsg: String) {
+        _isRecording.value = false
+        _userMessage.value = errorMsg.ifBlank { "कैमरा रिकॉर्डिंग त्रुटि: कृपया पुनः प्रयास करें" }
+    }
+
     fun onLiveCameraRecordingFinished(context: Context, capturedUri: Uri) {
         _customMediaUri.value = capturedUri
+        _backgroundSource.value = BackgroundSource.GALLERY_MEDIA
+        _currentProject.update { it.copy(mediaUri = capturedUri.toString()) }
         viewModelScope.launch {
             val detectedMs = extractVideoDurationMs(capturedUri)
             if (detectedMs != null && detectedMs > 0L) {
@@ -1412,6 +1847,16 @@ class NewsStudioViewModel(application: Application) : AndroidViewModel(applicati
 
     fun loadProject(project: NewsProject) {
         _currentProject.value = project
+        val parsedPrimary = project.mediaUri?.takeIf { it.isNotBlank() }?.let {
+            try { Uri.parse(it) } catch (_: Exception) { null }
+        }
+        val parsedSecondary = project.secondaryMediaUri?.takeIf { it.isNotBlank() }?.let {
+            try { Uri.parse(it) } catch (_: Exception) { null }
+        }
+        _customMediaUri.value = parsedPrimary
+        _secondaryMediaUri.value = parsedSecondary
+        _backgroundSource.value = if (parsedPrimary != null) BackgroundSource.GALLERY_MEDIA else BackgroundSource.VIRTUAL_STUDIO
+        _splitPointRatio.value = null
         _timelineDurationMs.value = project.videoTotalDurationMs.coerceIn(5000L, MAX_VIDEO_DURATION_MS)
         _timelinePositionMs.value = 0L
         _userMessage.value = "प्रोजेक्ट लोड किया गया: ${project.headline.take(20)}..."

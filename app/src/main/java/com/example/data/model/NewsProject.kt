@@ -20,6 +20,14 @@ data class NewsProject(
     val themeColorHex: String = "#C62828",
     val mediaUri: String? = null,
     val secondaryMediaUri: String? = null,
+    val secondaryMediaVolume: Float = 0.8f,
+    val photoOverlayUri: String? = null,
+    val photoOverlayOffsetX: Float = 0f,
+    val photoOverlayOffsetY: Float = 0f,
+    val photoOverlayScale: Float = 1.0f,
+    val photoOverlayOpacity: Float = 1.0f,
+    val voiceLayerUri: String? = null,
+    val voiceLayerVolume: Float = 1.0f,
     val aspectPreset: String = "16:9", // "16:9", "9:16", "1:1", "4:5"
     val showLogo: Boolean = true,
     val logoType: String = "HK_NEWS", // "HK_NEWS", "CUSTOM_IMAGE", "TEXT_BADGE"
@@ -138,6 +146,13 @@ data class NewsProject(
     val videoCropTop: Float = 0.0f, // 0.0f..0.4f
     val videoCropRight: Float = 0.0f, // 0.0f..0.4f
     val videoCropBottom: Float = 0.0f, // 0.0f..0.4f
+    // Multiple Breaking News Queue & Transition Effects
+    val multiBreakingEnabled: Boolean = false,
+    val multiBreakingListJson: String = "[]",
+    val multiBreakingIntervalSec: Int = 5, // 2s..60s per breaking news item
+    val multiBreakingActiveIndex: Int = 0,
+    val breakingEffectStyle: String = "SLIDE_FLASH", // "SLIDE_FLASH", "STAMP_SLAM", "SIREN_PULSE", "FLIP_TICKER", "ZOOM_BURST_ALERT", "NEON_STRIP_WIPE", "NONE"
+    val breakingSirenFlashOnSwitch: Boolean = true,
     val timelineCurrentTimeMs: Long = 0L,
     val videoTotalDurationMs: Long = 10000L,
     val updatedAt: Long = System.currentTimeMillis()

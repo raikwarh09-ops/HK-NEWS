@@ -2,6 +2,9 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -48,6 +51,8 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +77,7 @@ import com.example.R
 import com.example.camera.CameraPreviewView
 import com.example.ui.components.AnimatedNewsBackground
 import com.example.ui.components.BackgroundSourceCard
+import com.example.ui.components.ChatGptVoiceQuickCard
 import com.example.ui.components.ExportProgressAndSavedBanner
 import com.example.ui.components.KinemasterClipEditorSheet
 import com.example.ui.components.KinemasterHandwritingCanvas
@@ -80,13 +86,16 @@ import com.example.ui.components.KinemasterLayerMenu
 import com.example.ui.components.KinemasterSideBar
 import com.example.ui.components.KinemasterTimelineView
 import com.example.ui.components.KinemasterWheelToolsSection
+import com.example.ui.components.MultiBreakingNewsCard
 import com.example.ui.components.NewsAudioSoundboard
 import com.example.ui.components.NewsHeadlineEditorCard
 import com.example.ui.components.NewsOverlayFrame
 import com.example.ui.components.NewsVideoPlayer
+import com.example.ui.components.QuickBroadcastActionBar
 import com.example.ui.components.QuickTemplatesCard
 import com.example.ui.components.RecordAndExportCard
 import com.example.ui.components.ScreenLayoutCustomizerDialog
+import com.example.ui.components.StudioLayerManagerCard
 import com.example.ui.components.StudioMainMenuBar
 import com.example.ui.components.StudioMenuCategory
 import com.example.ui.components.StudioQuickMenuGridDialog
@@ -137,8 +146,8 @@ fun StudioScreen(
     val savedGalleryUri by viewModel.savedGalleryUri.collectAsState()
     val isSavingToGallery by viewModel.isSavingToGallery.collectAsState()
 
-    // Organized Main Menu Navigation State
-    var selectedMenuCategory by remember { mutableStateOf(StudioMenuCategory.KINEMASTER) }
+    // Organized Main Menu Navigation State (Starts cleanly on 1. न्यूज़ लिखें)
+    var selectedMenuCategory by remember { mutableStateOf(StudioMenuCategory.NEWS_SCREEN) }
     var showQuickMenuGrid by remember { mutableStateOf(false) }
 
     var showKinemasterLayerMenu by remember { mutableStateOf(false) }
@@ -157,9 +166,92 @@ fun StudioScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            viewModel.setSecondaryMediaUri(uri)
-            viewModel.updateLayoutMode("PIP_CORNER")
+            viewModel.setSecondaryVideoLayer(uri)
         }
+    }
+
+    val photoOverlayPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setPhotoOverlayUri(uri)
+        }
+    }
+
+    val voiceAudioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setVoiceLayerUri(uri)
+        }
+    }
+
+    // Synced live voice audio layer playback in preview
+    var voicePreviewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var voicePreviewPrepared by remember { mutableStateOf(false) }
+
+    DisposableEffect(currentProject.voiceLayerUri) {
+        val uriStr = currentProject.voiceLayerUri
+        voicePreviewPrepared = false
+        try {
+            voicePreviewPlayer?.stop()
+            voicePreviewPlayer?.release()
+        } catch (_: Exception) {}
+        voicePreviewPlayer = null
+
+        if (!uriStr.isNullOrBlank()) {
+            try {
+                val parsed = Uri.parse(uriStr)
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
+                        setDataSource(parsed.path)
+                    } else {
+                        setDataSource(context, parsed)
+                    }
+                    isLooping = true
+                    setOnPreparedListener { readyMp ->
+                        voicePreviewPrepared = true
+                        val vol = currentProject.voiceLayerVolume.coerceIn(0f, 1f)
+                        readyMp.setVolume(vol, vol)
+                        if (isVideoPlaying && !currentProject.vnFreezeFrameActive) {
+                            readyMp.start()
+                        }
+                    }
+                    prepareAsync()
+                }
+                voicePreviewPlayer = mp
+            } catch (_: Exception) {}
+        }
+
+        onDispose {
+            voicePreviewPrepared = false
+            try {
+                voicePreviewPlayer?.stop()
+                voicePreviewPlayer?.release()
+            } catch (_: Exception) {}
+            voicePreviewPlayer = null
+        }
+    }
+
+    LaunchedEffect(voicePreviewPlayer, voicePreviewPrepared, isVideoPlaying, currentProject.vnFreezeFrameActive, currentProject.voiceLayerVolume) {
+        val mp = voicePreviewPlayer ?: return@LaunchedEffect
+        if (!voicePreviewPrepared) return@LaunchedEffect
+        try {
+            val vol = currentProject.voiceLayerVolume.coerceIn(0f, 1f)
+            mp.setVolume(vol, vol)
+            val shouldPlay = isVideoPlaying && !currentProject.vnFreezeFrameActive
+            if (shouldPlay && !mp.isPlaying) {
+                mp.start()
+            } else if (!shouldPlay && mp.isPlaying) {
+                mp.pause()
+            }
+        } catch (_: Exception) {}
     }
 
     var hasCameraPermission by remember {
@@ -257,6 +349,7 @@ fun StudioScreen(
                     Box(modifier = Modifier.fillMaxWidth()) {
                         NewsOverlayFrame(
                             project = currentProject,
+                            isVideoPlaying = isVideoPlaying,
                             isBreakingFlashActive = isBreakingFlashActive,
                             showTeleprompter = isTeleprompterActive,
                             teleprompterSpeed = teleprompterSpeed,
@@ -281,6 +374,9 @@ fun StudioScreen(
                                             isRecording = isRecording,
                                             onRecordingFinished = { capturedUri ->
                                                 viewModel.onLiveCameraRecordingFinished(context, capturedUri)
+                                            },
+                                            onError = { errMsg ->
+                                                viewModel.onCameraRecordingError(errMsg)
                                             },
                                             modifier = Modifier.fillMaxSize()
                                         )
@@ -492,30 +588,65 @@ fun StudioScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(Color(0xFF1E293B))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "👆 उंगली से लोगो, हेडलाइन, टिकर, LIVE, स्टिकर को जहाँ चाहें सेट करें",
+                            text = "👆 उंगली से लोगो, हेडलाइन, टिकर, LIVE जहाँ चाहें सेट करें",
                             color = NewsAmber,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             modifier = Modifier.weight(1f)
                         )
                         Button(
                             onClick = { viewModel.resetAllElementPositions() },
-                            modifier = Modifier.height(26.dp),
+                            modifier = Modifier.height(30.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
-                            shape = RoundedCornerShape(4.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            shape = RoundedCornerShape(6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
-                            Text("🔄 रीसेट", color = Color.White, fontSize = 9.sp)
+                            Text("🔄 रीसेट", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
+        }
+
+        // ================= 1-TAP EASY BROADCAST QUICK BAR =================
+        item(key = "quick_broadcast_bar") {
+            QuickBroadcastActionBar(
+                isVideoPlaying = isVideoPlaying,
+                isCameraActive = backgroundSource == BackgroundSource.CAMERA,
+                isSavingToGallery = isSavingToGallery,
+                onAddVideo = {
+                    mediaPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                },
+                onTogglePlayPause = {
+                    if (customMediaUri == null && backgroundSource == BackgroundSource.GALLERY_MEDIA) {
+                        videoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    } else {
+                        viewModel.toggleVideoPlayback()
+                    }
+                },
+                onSelectCamera = {
+                    if (hasCameraPermission) {
+                        viewModel.setBackgroundSource(BackgroundSource.CAMERA)
+                    } else {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                },
+                onQuickSaveToGallery = {
+                    runWithGalleryPermission {
+                        viewModel.saveToGallery(context, asVideo = true, instantDirectSave = true)
+                    }
+                }
+            )
         }
 
         // ================= KINEMASTER MULTI-LAYER TIMELINE =================
@@ -542,6 +673,17 @@ fun StudioScreen(
                         selectedMenuCategory = StudioMenuCategory.KINEMASTER
                     }
                     viewModel.openKinemasterToolTab(0)
+                },
+                onDeleteTrack = { trackId ->
+                    when (trackId) {
+                        "PIP_VIDEO" -> viewModel.clearSecondaryMedia()
+                        "PHOTO_LAYER" -> viewModel.clearPhotoOverlay()
+                        "VOICE_LAYER" -> viewModel.clearVoiceLayer()
+                        else -> {
+                            viewModel.setSelectedTrack(trackId)
+                            viewModel.deleteCurrentLayer()
+                        }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
             )
@@ -599,6 +741,36 @@ fun StudioScreen(
                         onOpenToolTab = { tabIdx -> viewModel.openKinemasterToolTab(tabIdx) },
                         onOpenKeyframe = { showKeyframeDialog = true },
                         onToggleHandwriting = { isHandwritingActive = !isHandwritingActive }
+                    )
+                }
+
+                item(key = "km_layer_manager") {
+                    StudioLayerManagerCard(
+                        project = currentProject,
+                        hasPrimaryMedia = customMediaUri != null && backgroundSource == BackgroundSource.GALLERY_MEDIA,
+                        isVoiceRecording = isVoiceRecording,
+                        onAddPrimaryMedia = {
+                            mediaPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        },
+                        onDeletePrimaryMedia = { viewModel.clearPrimaryMedia() },
+                        onAddSecondaryVideo = {
+                            kinemasterPipMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        },
+                        onDeleteSecondaryVideo = { viewModel.clearSecondaryMedia() },
+                        onUpdateLayoutMode = { viewModel.updateLayoutMode(it) },
+                        onUpdateSecondaryVolume = { viewModel.updateSecondaryMediaVolume(it) },
+                        onAddPhotoOverlay = {
+                            photoOverlayPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onDeletePhotoOverlay = { viewModel.clearPhotoOverlay() },
+                        onUpdatePhotoOverlayStyle = { sc, op -> viewModel.updatePhotoOverlayStyle(sc, op) },
+                        onToggleVoiceRecord = {
+                            if (hasAudioPermission) viewModel.toggleVoiceRecording(context)
+                            else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onPickVoiceAudioFile = { voiceAudioPickerLauncher.launch("audio/*") },
+                        onDeleteVoiceLayer = { viewModel.clearVoiceLayer() },
+                        onUpdateVoiceVolume = { viewModel.updateVoiceLayerVolume(it) }
                     )
                 }
 
@@ -670,6 +842,25 @@ fun StudioScreen(
             }
 
             StudioMenuCategory.NEWS_SCREEN -> {
+                item(key = "menu_news_multi_breaking") {
+                    MultiBreakingNewsCard(
+                        project = currentProject,
+                        onToggleEnabled = { viewModel.toggleMultiBreakingEnabled(it) },
+                        onAddItem = { cat, head, sub, tick ->
+                            viewModel.addBreakingNewsItem(cat, head, sub, tick)
+                        },
+                        onAddCurrentHeadline = { viewModel.addCurrentHeadlineToBreakingQueue() },
+                        onUpdateItem = { idx, cat, head, sub, tick ->
+                            viewModel.updateBreakingNewsItem(idx, cat, head, sub, tick)
+                        },
+                        onDeleteItem = { viewModel.removeBreakingNewsItem(it) },
+                        onMoveItem = { idx, up -> viewModel.moveBreakingNewsItem(idx, up) },
+                        onSelectIndex = { viewModel.selectBreakingNewsIndex(it) },
+                        onChangeIntervalSec = { viewModel.setMultiBreakingIntervalSec(it) },
+                        onSelectBreakingEffect = { viewModel.setBreakingEffectStyle(it) },
+                        onToggleSirenOnSwitch = { viewModel.toggleBreakingSirenFlashOnSwitch(it) }
+                    )
+                }
                 item(key = "menu_news_headline") {
                     NewsHeadlineEditorCard(
                         project = currentProject,
@@ -680,6 +871,46 @@ fun StudioScreen(
                         onUpdateTicker = { viewModel.updateTicker(it) },
                         onUpdateTickerAnimSpeedTag = { a, s, t -> viewModel.updateTickerAnimationAndSpeed(a, s, t) },
                         onOpenScreenCustomizer = { showScreenLayoutDialog = true }
+                    )
+                }
+                item(key = "menu_news_layer_manager") {
+                    StudioLayerManagerCard(
+                        project = currentProject,
+                        hasPrimaryMedia = customMediaUri != null && backgroundSource == BackgroundSource.GALLERY_MEDIA,
+                        isVoiceRecording = isVoiceRecording,
+                        onAddPrimaryMedia = {
+                            mediaPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        },
+                        onDeletePrimaryMedia = { viewModel.clearPrimaryMedia() },
+                        onAddSecondaryVideo = {
+                            kinemasterPipMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        },
+                        onDeleteSecondaryVideo = { viewModel.clearSecondaryMedia() },
+                        onUpdateLayoutMode = { viewModel.updateLayoutMode(it) },
+                        onUpdateSecondaryVolume = { viewModel.updateSecondaryMediaVolume(it) },
+                        onAddPhotoOverlay = {
+                            photoOverlayPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onDeletePhotoOverlay = { viewModel.clearPhotoOverlay() },
+                        onUpdatePhotoOverlayStyle = { sc, op -> viewModel.updatePhotoOverlayStyle(sc, op) },
+                        onToggleVoiceRecord = {
+                            if (hasAudioPermission) viewModel.toggleVoiceRecording(context)
+                            else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onPickVoiceAudioFile = { voiceAudioPickerLauncher.launch("audio/*") },
+                        onDeleteVoiceLayer = { viewModel.clearVoiceLayer() },
+                        onUpdateVoiceVolume = { viewModel.updateVoiceLayerVolume(it) }
+                    )
+                }
+                item(key = "menu_news_chatgpt_voice") {
+                    ChatGptVoiceQuickCard(
+                        project = currentProject,
+                        onSelectVoiceEffect = { viewModel.updateVoiceChanger(it) },
+                        onOpenFullMixer = {
+                            viewModel.setSelectedTrack("MAIN_VIDEO")
+                            viewModel.openKinemasterToolTab(4)
+                            selectedMenuCategory = StudioMenuCategory.KINEMASTER
+                        }
                     )
                 }
                 item(key = "menu_news_templates") {
@@ -702,7 +933,10 @@ fun StudioScreen(
                         onUpdateSpeedAndTrim = { s, ts, te, v -> viewModel.updateSpeedAndTrim(s, ts, te, v) },
                         onUpdateLayoutMode = { viewModel.updateLayoutMode(it) },
                         onToggleSticker = { viewModel.toggleSticker(it) },
-                        onPickSecondaryMedia = { viewModel.setSecondaryMediaUri(it) },
+                        onPickSecondaryMedia = { viewModel.setSecondaryVideoLayer(it) },
+                        onClearSecondaryMedia = { viewModel.clearSecondaryMedia() },
+                        onPickPhotoOverlay = { viewModel.setPhotoOverlayUri(it) },
+                        onClearPhotoOverlay = { viewModel.clearPhotoOverlay() },
                         onUpdateAnimationFilter = { viewModel.updateAnimationFilter(it) },
                         onUpdateVideoCrop = { preset, zoom, px, py, l, t, r, b ->
                             viewModel.updateVideoCrop(preset, zoom, px, py, l, t, r, b)
@@ -733,6 +967,35 @@ fun StudioScreen(
                         }
                     )
                 }
+                item(key = "menu_media_layer_manager") {
+                    StudioLayerManagerCard(
+                        project = currentProject,
+                        hasPrimaryMedia = customMediaUri != null && backgroundSource == BackgroundSource.GALLERY_MEDIA,
+                        isVoiceRecording = isVoiceRecording,
+                        onAddPrimaryMedia = {
+                            mediaPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        },
+                        onDeletePrimaryMedia = { viewModel.clearPrimaryMedia() },
+                        onAddSecondaryVideo = {
+                            kinemasterPipMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        },
+                        onDeleteSecondaryVideo = { viewModel.clearSecondaryMedia() },
+                        onUpdateLayoutMode = { viewModel.updateLayoutMode(it) },
+                        onUpdateSecondaryVolume = { viewModel.updateSecondaryMediaVolume(it) },
+                        onAddPhotoOverlay = {
+                            photoOverlayPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onDeletePhotoOverlay = { viewModel.clearPhotoOverlay() },
+                        onUpdatePhotoOverlayStyle = { sc, op -> viewModel.updatePhotoOverlayStyle(sc, op) },
+                        onToggleVoiceRecord = {
+                            if (hasAudioPermission) viewModel.toggleVoiceRecording(context)
+                            else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onPickVoiceAudioFile = { voiceAudioPickerLauncher.launch("audio/*") },
+                        onDeleteVoiceLayer = { viewModel.clearVoiceLayer() },
+                        onUpdateVoiceVolume = { viewModel.updateVoiceLayerVolume(it) }
+                    )
+                }
                 item(key = "menu_media_source") {
                     BackgroundSourceCard(
                         backgroundSource = backgroundSource,
@@ -756,6 +1019,17 @@ fun StudioScreen(
                 item(key = "menu_media_sound") {
                     NewsAudioSoundboard(
                         onTriggerBreakingEffect = { viewModel.triggerBreakingFlash() }
+                    )
+                }
+                item(key = "menu_media_chatgpt_voice") {
+                    ChatGptVoiceQuickCard(
+                        project = currentProject,
+                        onSelectVoiceEffect = { viewModel.updateVoiceChanger(it) },
+                        onOpenFullMixer = {
+                            viewModel.setSelectedTrack("MAIN_VIDEO")
+                            viewModel.openKinemasterToolTab(4)
+                            selectedMenuCategory = StudioMenuCategory.KINEMASTER
+                        }
                     )
                 }
                 item(key = "menu_media_prompter") {
@@ -931,24 +1205,66 @@ fun StudioScreen(
                             )
                         }
                         "TOOLS" -> item(key = "section_tools") {
-                            VideoEditingToolsBar(
-                                project = currentProject,
-                                onUpdateLogoConfig = { type, uri, pos, scale, opacity -> viewModel.updateLogoConfig(type, uri, pos, scale, opacity) },
-                                onUpdateContrastAndBrightness = { c, b -> viewModel.updateContrastAndBrightness(c, b) },
-                                onUpdateFilterAndVfx = { f, v -> viewModel.updateFilterAndVfx(f, v) },
-                                onUpdateSpeedAndTrim = { s, ts, te, v -> viewModel.updateSpeedAndTrim(s, ts, te, v) },
-                                onUpdateLayoutMode = { viewModel.updateLayoutMode(it) },
-                                onToggleSticker = { viewModel.toggleSticker(it) },
-                                onPickSecondaryMedia = { viewModel.setSecondaryMediaUri(it) },
-                                onUpdateAnimationFilter = { viewModel.updateAnimationFilter(it) },
-                                onUpdateVideoCrop = { preset, zoom, px, py, l, t, r, b ->
-                                    viewModel.updateVideoCrop(preset, zoom, px, py, l, t, r, b)
-                                },
-                                onResetVideoCrop = { viewModel.resetVideoCrop() }
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                StudioLayerManagerCard(
+                                    project = currentProject,
+                                    hasPrimaryMedia = customMediaUri != null && backgroundSource == BackgroundSource.GALLERY_MEDIA,
+                                    isVoiceRecording = isVoiceRecording,
+                                    onAddPrimaryMedia = {
+                                        mediaPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                    },
+                                    onDeletePrimaryMedia = { viewModel.clearPrimaryMedia() },
+                                    onAddSecondaryVideo = {
+                                        kinemasterPipMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                    },
+                                    onDeleteSecondaryVideo = { viewModel.clearSecondaryMedia() },
+                                    onUpdateLayoutMode = { viewModel.updateLayoutMode(it) },
+                                    onUpdateSecondaryVolume = { viewModel.updateSecondaryMediaVolume(it) },
+                                    onAddPhotoOverlay = {
+                                        photoOverlayPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    onDeletePhotoOverlay = { viewModel.clearPhotoOverlay() },
+                                    onUpdatePhotoOverlayStyle = { sc, op -> viewModel.updatePhotoOverlayStyle(sc, op) },
+                                    onToggleVoiceRecord = {
+                                        if (hasAudioPermission) viewModel.toggleVoiceRecording(context)
+                                        else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    },
+                                    onPickVoiceAudioFile = { voiceAudioPickerLauncher.launch("audio/*") },
+                                    onDeleteVoiceLayer = { viewModel.clearVoiceLayer() },
+                                    onUpdateVoiceVolume = { viewModel.updateVoiceLayerVolume(it) }
+                                )
+                                VideoEditingToolsBar(
+                                    project = currentProject,
+                                    onUpdateLogoConfig = { type, uri, pos, scale, opacity -> viewModel.updateLogoConfig(type, uri, pos, scale, opacity) },
+                                    onUpdateContrastAndBrightness = { c, b -> viewModel.updateContrastAndBrightness(c, b) },
+                                    onUpdateFilterAndVfx = { f, v -> viewModel.updateFilterAndVfx(f, v) },
+                                    onUpdateSpeedAndTrim = { s, ts, te, v -> viewModel.updateSpeedAndTrim(s, ts, te, v) },
+                                    onUpdateLayoutMode = { viewModel.updateLayoutMode(it) },
+                                    onToggleSticker = { viewModel.toggleSticker(it) },
+                                    onPickSecondaryMedia = { viewModel.setSecondaryVideoLayer(it) },
+                                    onClearSecondaryMedia = { viewModel.clearSecondaryMedia() },
+                                    onPickPhotoOverlay = { viewModel.setPhotoOverlayUri(it) },
+                                    onClearPhotoOverlay = { viewModel.clearPhotoOverlay() },
+                                    onUpdateAnimationFilter = { viewModel.updateAnimationFilter(it) },
+                                    onUpdateVideoCrop = { preset, zoom, px, py, l, t, r, b ->
+                                        viewModel.updateVideoCrop(preset, zoom, px, py, l, t, r, b)
+                                    },
+                                    onResetVideoCrop = { viewModel.resetVideoCrop() }
+                                )
+                            }
                         }
                         "SOUND" -> item(key = "section_sound") {
-                            NewsAudioSoundboard(onTriggerBreakingEffect = { viewModel.triggerBreakingFlash() })
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ChatGptVoiceQuickCard(
+                                    project = currentProject,
+                                    onSelectVoiceEffect = { viewModel.updateVoiceChanger(it) },
+                                    onOpenFullMixer = {
+                                        viewModel.setSelectedTrack("MAIN_VIDEO")
+                                        viewModel.openKinemasterToolTab(4)
+                                    }
+                                )
+                                NewsAudioSoundboard(onTriggerBreakingEffect = { viewModel.triggerBreakingFlash() })
+                            }
                         }
                         "PROMPTER" -> item(key = "section_prompter") {
                             TeleprompterControlCard(
@@ -961,16 +1277,35 @@ fun StudioScreen(
                             )
                         }
                         "HEADLINE" -> item(key = "section_headline") {
-                            NewsHeadlineEditorCard(
-                                project = currentProject,
-                                onUpdateCategory = { viewModel.updateCategory(it) },
-                                onUpdateHeadline = { viewModel.updateHeadline(it) },
-                                onUpdateSubHeadline = { viewModel.updateSubHeadline(it) },
-                                onUpdateHeadlineAnimation = { viewModel.updateHeadlineAnimation(it) },
-                                onUpdateTicker = { viewModel.updateTicker(it) },
-                                onUpdateTickerAnimSpeedTag = { a, s, t -> viewModel.updateTickerAnimationAndSpeed(a, s, t) },
-                                onOpenScreenCustomizer = { showScreenLayoutDialog = true }
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                MultiBreakingNewsCard(
+                                    project = currentProject,
+                                    onToggleEnabled = { viewModel.toggleMultiBreakingEnabled(it) },
+                                    onAddItem = { cat, head, sub, tick ->
+                                        viewModel.addBreakingNewsItem(cat, head, sub, tick)
+                                    },
+                                    onAddCurrentHeadline = { viewModel.addCurrentHeadlineToBreakingQueue() },
+                                    onUpdateItem = { idx, cat, head, sub, tick ->
+                                        viewModel.updateBreakingNewsItem(idx, cat, head, sub, tick)
+                                    },
+                                    onDeleteItem = { viewModel.removeBreakingNewsItem(it) },
+                                    onMoveItem = { idx, up -> viewModel.moveBreakingNewsItem(idx, up) },
+                                    onSelectIndex = { viewModel.selectBreakingNewsIndex(it) },
+                                    onChangeIntervalSec = { viewModel.setMultiBreakingIntervalSec(it) },
+                                    onSelectBreakingEffect = { viewModel.setBreakingEffectStyle(it) },
+                                    onToggleSirenOnSwitch = { viewModel.toggleBreakingSirenFlashOnSwitch(it) }
+                                )
+                                NewsHeadlineEditorCard(
+                                    project = currentProject,
+                                    onUpdateCategory = { viewModel.updateCategory(it) },
+                                    onUpdateHeadline = { viewModel.updateHeadline(it) },
+                                    onUpdateSubHeadline = { viewModel.updateSubHeadline(it) },
+                                    onUpdateHeadlineAnimation = { viewModel.updateHeadlineAnimation(it) },
+                                    onUpdateTicker = { viewModel.updateTicker(it) },
+                                    onUpdateTickerAnimSpeedTag = { a, s, t -> viewModel.updateTickerAnimationAndSpeed(a, s, t) },
+                                    onOpenScreenCustomizer = { showScreenLayoutDialog = true }
+                                )
+                            }
                         }
                     }
                 }
@@ -1033,7 +1368,7 @@ fun StudioScreen(
     }
 
     if (showTeleprompterEditor) {
-        var scriptText by remember { mutableStateOf(currentProject.teleprompterText) }
+        var scriptText by remember(showTeleprompterEditor, currentProject.id) { mutableStateOf(currentProject.teleprompterText) }
         AlertDialog(
             onDismissRequest = { showTeleprompterEditor = false },
             title = { Text("प्रॉम्प्टर स्क्रिप्ट संपादित करें", fontWeight = FontWeight.Bold, fontSize = 14.sp) },
@@ -1155,12 +1490,25 @@ fun StudioScreen(
 
     KinemasterLayerMenu(
         isOpen = showKinemasterLayerMenu,
+        hasSecondaryVideo = !currentProject.secondaryMediaUri.isNullOrBlank(),
+        hasPhotoOverlay = !currentProject.photoOverlayUri.isNullOrBlank(),
+        hasVoiceLayer = !currentProject.voiceLayerUri.isNullOrBlank(),
+        hasHandwriting = currentProject.handwritingStrokes.isNotBlank(),
         onDismiss = { showKinemasterLayerMenu = false },
         onSelectMedia = {
             kinemasterPipMediaPicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
             )
         },
+        onDeleteSecondaryVideo = { viewModel.clearSecondaryMedia() },
+        onSelectPhotoLayer = {
+            photoOverlayPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        },
+        onDeletePhotoLayer = { viewModel.clearPhotoOverlay() },
+        onSelectVoiceLayer = { voiceAudioPickerLauncher.launch("audio/*") },
+        onDeleteVoiceLayer = { viewModel.clearVoiceLayer() },
         onSelectEffect = {
             if (selectedMenuCategory != StudioMenuCategory.ALL_TOOLS) {
                 selectedMenuCategory = StudioMenuCategory.KINEMASTER
@@ -1169,7 +1517,8 @@ fun StudioScreen(
         },
         onSelectSticker = { showOverlaySettingsDialog = true },
         onSelectText = { showQuickTextDialog = true },
-        onSelectHandwriting = { isHandwritingActive = true }
+        onSelectHandwriting = { isHandwritingActive = true },
+        onDeleteHandwriting = { viewModel.clearHandwriting() }
     )
 
     KinemasterKeyframeDialog(
@@ -1178,12 +1527,15 @@ fun StudioScreen(
         currentPlayheadMs = timelinePositionMs,
         totalDurationMs = timelineDurationMs,
         onDismiss = { showKeyframeDialog = false },
-        onAddKeyframe = { timeMs, scale, opacity -> viewModel.addKeyframe(timeMs, scale, opacity) }
+        onAddKeyframe = { timeMs, scale, opacity -> viewModel.addKeyframe(timeMs, scale, opacity) },
+        onJumpPrev = { viewModel.seekTimelineTo((timelinePositionMs - 2000L).coerceAtLeast(0L)) },
+        onJumpNext = { viewModel.seekTimelineTo((timelinePositionMs + 2000L).coerceAtMost(timelineDurationMs)) },
+        onClearKeyframes = { viewModel.clearKeyframe() }
     )
 
     if (showQuickTextDialog) {
-        var quickHeadline by remember { mutableStateOf(currentProject.headline) }
-        var quickTicker by remember { mutableStateOf(currentProject.tickerText) }
+        var quickHeadline by remember(showQuickTextDialog, currentProject.id) { mutableStateOf(currentProject.headline) }
+        var quickTicker by remember(showQuickTextDialog, currentProject.id) { mutableStateOf(currentProject.tickerText) }
         AlertDialog(
             onDismissRequest = { showQuickTextDialog = false },
             title = {

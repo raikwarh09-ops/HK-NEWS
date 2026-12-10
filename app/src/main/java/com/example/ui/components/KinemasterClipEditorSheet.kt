@@ -476,9 +476,12 @@ fun KinemasterClipEditorSheet(
                                             .border(0.8.dp, if (selected) Color.White else Color(0x6600E5FF), RoundedCornerShape(6.dp))
                                             .clickable {
                                                 onUpdateVoiceChanger(id)
-                                                com.example.audio.NewsAudioEffects.playVoiceEffectPreview(
+                                                val p = com.example.audio.NewsAudioEffects.resolveDefaultPitch(id)
+                                                com.example.audio.NewsAudioEffects.speakTextWithVoiceEffect(
+                                                    ctx,
+                                                    project.headline,
                                                     id,
-                                                    com.example.audio.NewsAudioEffects.resolveDefaultPitch(id)
+                                                    p
                                                 )
                                             }
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -525,10 +528,14 @@ fun KinemasterClipEditorSheet(
                                             .border(0.5.dp, if (selected) NewsAmber else Color(0x33FFFFFF), RoundedCornerShape(6.dp))
                                             .clickable {
                                                 onUpdateVoiceChanger(id)
-                                                com.example.audio.NewsAudioEffects.playVoiceEffectPreview(
-                                                    id,
-                                                    com.example.audio.NewsAudioEffects.resolveDefaultPitch(id)
-                                                )
+                                                if (id == "NORMAL") {
+                                                    com.example.audio.NewsAudioEffects.stopSpeech()
+                                                } else {
+                                                    com.example.audio.NewsAudioEffects.playVoiceEffectPreview(
+                                                        id,
+                                                        com.example.audio.NewsAudioEffects.resolveDefaultPitch(id)
+                                                    )
+                                                }
                                             }
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
                                     ) {
@@ -557,6 +564,15 @@ fun KinemasterClipEditorSheet(
                                                 project.voiceChangerEffect,
                                                 project.audioPitch
                                             )
+                                        }
+                                    )
+                                    Text(
+                                        text = "⏹️ रोकें",
+                                        color = Color(0xFFFF8A80),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.clickable {
+                                            com.example.audio.NewsAudioEffects.stopSpeech()
                                         }
                                     )
                                     Text(

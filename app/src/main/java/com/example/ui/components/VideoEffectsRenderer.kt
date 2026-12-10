@@ -448,6 +448,28 @@ fun VideoEffectsRenderer(
                     }
                 }
             }
+
+            "3D_NEWS_FLIP", "3D_CUBE_SPIN", "3D_PAGE_CURL", "3D_ZOOM_VORTEX", "3D_NEON_WAVE", "3D_PERSPECTIVE_TILT", "3D_HOLOGRAM" -> {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val angle = animProgress * 6.28318f
+                    val scaleFactor = 0.92f + 0.08f * kotlin.math.sin(angle).toFloat()
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0x3300E5FF),
+                                Color(0x22D500F9),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = size.maxDimension * scaleFactor
+                        )
+                    )
+                    drawRect(
+                        color = Color(0xFFFFD54F).copy(alpha = 0.22f + 0.15f * kotlin.math.abs(kotlin.math.cos(angle)).toFloat()),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx())
+                    )
+                }
+            }
         }
 
         // VN Vignette Slider Overlay

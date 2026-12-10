@@ -81,6 +81,7 @@ fun KinemasterTimelineView(
     onSplitAtPlayhead: () -> Unit,
     onTrimRight: () -> Unit,
     onOpenToolSheet: () -> Unit,
+    onDeleteTrack: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val durationSafe = totalDurationMs.coerceAtLeast(1000L)
@@ -187,11 +188,17 @@ fun KinemasterTimelineView(
             }
         }
 
+        val extraLayerCount = (if (!project.secondaryMediaUri.isNullOrBlank()) 1 else 0) +
+            (if (!project.photoOverlayUri.isNullOrBlank()) 1 else 0) +
+            (if (!project.voiceLayerUri.isNullOrBlank()) 1 else 0) +
+            (if (isTimelineExpanded || project.handwritingStrokes.isNotBlank() || project.keyframeEnabled) 1 else 0)
+        val timelineHeight = (146 + extraLayerCount * 36).coerceAtMost(290).dp
+
         // ================= TIME RULER & MULTI-TRACK CONTAINER =================
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isTimelineExpanded) 195.dp else 148.dp)
+                .height(timelineHeight)
                 .background(Color(0xFF070B14))
         ) {
             val totalWidthPx = constraints.maxWidth.toFloat()
@@ -374,6 +381,99 @@ fun KinemasterTimelineView(
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp
                         )
+                    }
+                }
+
+                // Active Secondary Video / PIP Track
+                if (!project.secondaryMediaUri.isNullOrBlank()) {
+                    val isPipSel = selectedTrack == "PIP_VIDEO"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFF0277BD), Color(0xFF01579B))))
+                            .border(if (isPipSel) 2.dp else 0.5.dp, if (isPipSel) NewsGold else Color(0x44FFFFFF), RoundedCornerShape(4.dp))
+                            .clickable { onSelectTrack("PIP_VIDEO") }
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "📺 वीडियो में वीडियो (PIP/Split लेयर)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        )
+                        IconButton(
+                            onClick = { onDeleteTrack("PIP_VIDEO") },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "PIP लेयर हटाएँ", tint = Color(0xFFFF8A80), modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+
+                // Active Photo-on-Video Overlay Track
+                if (!project.photoOverlayUri.isNullOrBlank()) {
+                    val isPhotoSel = selectedTrack == "PHOTO_LAYER"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFF2E7D32), Color(0xFF1B5E20))))
+                            .border(if (isPhotoSel) 2.dp else 0.5.dp, if (isPhotoSel) NewsGold else Color(0x44FFFFFF), RoundedCornerShape(4.dp))
+                            .clickable { onSelectTrack("PHOTO_LAYER") }
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🖼️ वीडियो पर फ़ोटो लेयर (${(project.photoOverlayScale * 100).toInt()}%)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        )
+                        IconButton(
+                            onClick = { onDeleteTrack("PHOTO_LAYER") },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "फ़ोटो लेयर हटाएँ", tint = Color(0xFFFF8A80), modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+
+                // Active Voice Layer Track
+                if (!project.voiceLayerUri.isNullOrBlank()) {
+                    val isVoiceSel = selectedTrack == "VOICE_LAYER"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFFAD1457), Color(0xFF880E4F))))
+                            .border(if (isVoiceSel) 2.dp else 0.5.dp, if (isVoiceSel) NewsGold else Color(0x44FFFFFF), RoundedCornerShape(4.dp))
+                            .clickable { onSelectTrack("VOICE_LAYER") }
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🎙️ वॉइस लेयर (${(project.voiceLayerVolume * 100).toInt()}%)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        )
+                        IconButton(
+                            onClick = { onDeleteTrack("VOICE_LAYER") },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "वॉइस लेयर हटाएँ", tint = Color(0xFFFF8A80), modifier = Modifier.size(15.dp))
+                        }
                     }
                 }
 

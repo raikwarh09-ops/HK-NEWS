@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.audio.NewsAudioEffects
+import com.example.data.model.BreakingNewsManager
 import com.example.data.model.NewsProject
 import com.example.ui.theme.NewsAmber
 import com.example.ui.theme.NewsGold
@@ -74,12 +76,14 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberUpdatedState
 
 @Composable
 fun NewsOverlayFrame(
     project: NewsProject,
     modifier: Modifier = Modifier,
+    isVideoPlaying: Boolean = true,
     isBreakingFlashActive: Boolean = false,
     showTeleprompter: Boolean = false,
     teleprompterSpeed: Float = 1.0f,
@@ -91,6 +95,7 @@ fun NewsOverlayFrame(
     onUpdateElementOffset: ((element: String, offsetX: Float, offsetY: Float) -> Unit)? = null,
     backgroundContent: @Composable () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val latestProject by rememberUpdatedState(project)
     val latestOnDragDelta by rememberUpdatedState(onDragElementDelta)
     val latestOnUpdateOffset by rememberUpdatedState(onUpdateElementOffset)
@@ -109,19 +114,56 @@ fun NewsOverlayFrame(
                 "LOCATION" -> p.locationOffsetX to p.locationOffsetY
                 "CLOCK" -> p.clockOffsetX to p.clockOffsetY
                 "STICKERS" -> p.stickersOffsetX to p.stickersOffsetY
+                "PHOTO_OVERLAY" -> p.photoOverlayOffsetX to p.photoOverlayOffsetY
                 else -> 0f to 0f
             }
             latestOnUpdateOffset?.invoke(element, cur.first + dx, cur.second + dy)
         }
     }
-    // Current running time
+    // Current running time + Multi-Breaking News rotation timer
     var currentTimeString by remember { mutableStateOf("") }
+    var breakingElapsedMs by remember(project.multiBreakingListJson, project.multiBreakingEnabled, project.multiBreakingIntervalSec) {
+        mutableLongStateOf(0L)
+    }
     LaunchedEffect(Unit) {
         while (true) {
             val sdf = SimpleDateFormat("hh:mm:ss a", Locale.getDefault())
             currentTimeString = sdf.format(Date())
             delay(1000)
         }
+    }
+    LaunchedEffect(project.multiBreakingEnabled, isVideoPlaying) {
+        if (project.multiBreakingEnabled && isVideoPlaying) {
+            while (true) {
+                delay(100)
+                breakingElapsedMs += 100L
+            }
+        }
+    }
+    val breakingState = BreakingNewsManager.resolveFrameState(
+        project = project,
+        elapsedMs = breakingElapsedMs,
+        isPlaying = isVideoPlaying
+    )
+    var lastBreakingIdx by remember { mutableStateOf(breakingState.activeIndex) }
+    LaunchedEffect(breakingState.activeIndex, project.multiBreakingEnabled) {
+        if (project.multiBreakingEnabled && breakingState.totalCount > 1 && lastBreakingIdx != breakingState.activeIndex) {
+            lastBreakingIdx = breakingState.activeIndex
+            if (isVideoPlaying && project.breakingSirenFlashOnSwitch) {
+                NewsAudioEffects.playBreakingAlert()
+            }
+        } else {
+            lastBreakingIdx = breakingState.activeIndex
+        }
+    }
+    val activeCategory = breakingState.item.category
+    val activeHeadline = breakingState.item.headline
+    val activeSubHeadline = breakingState.item.subHeadline
+    val activeTickerText = breakingState.item.tickerText.ifBlank { project.tickerText }
+    val activeIndexBadge = if (project.multiBreakingEnabled && breakingState.totalCount > 1) {
+        "${breakingState.activeIndex + 1}/${breakingState.totalCount}"
+    } else {
+        null
     }
 
     // Live pulsing indicator
@@ -277,6 +319,31 @@ fun NewsOverlayFrame(
                         alpha = (project.vnVideoOpacity.coerceIn(0.2f, 1.0f) * inAlpha * outAlpha * transAlpha).coerceIn(0f, 1f)
                     }
             ) {
+                val secUriStr = project.secondaryMediaUri
+                val secIsVideo = remember(secUriStr) {
+                    if (secUriStr.isNullOrBlank()) false
+                    else {
+                        val parsed = try { android.net.Uri.parse(secUriStr) } catch (_: Exception) { null }
+                        val mime = parsed?.let {
+                            try { context.contentResolver.getType(it) } catch (_: Exception) { null }
+                        }
+                        val isExplicitImg = mime?.startsWith("image") == true ||
+                            secUriStr.endsWith(".jpg", ignoreCase = true) ||
+                            secUriStr.endsWith(".jpeg", ignoreCase = true) ||
+                            secUriStr.endsWith(".png", ignoreCase = true) ||
+                            secUriStr.endsWith(".webp", ignoreCase = true)
+                        !isExplicitImg && (
+                            mime?.startsWith("video") == true ||
+                                secUriStr.contains("video", ignoreCase = true) ||
+                                secUriStr.endsWith(".mp4", ignoreCase = true) ||
+                                secUriStr.endsWith(".mkv", ignoreCase = true) ||
+                                secUriStr.endsWith(".mov", ignoreCase = true) ||
+                                secUriStr.endsWith(".webm", ignoreCase = true) ||
+                                parsed?.scheme == "file"
+                            )
+                    }
+                }
+
                 when (project.layoutMode) {
                     "SPLIT_SCREEN" -> {
                         Row(modifier = Modifier.fillMaxSize()) {
@@ -285,13 +352,24 @@ fun NewsOverlayFrame(
                             }
                             Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(NewsGold))
                             Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color(0xFF1E293B))) {
-                                if (!project.secondaryMediaUri.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = project.secondaryMediaUri,
-                                        contentDescription = "ग्राउंड फुटेज",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
+                                if (!secUriStr.isNullOrBlank()) {
+                                    if (secIsVideo) {
+                                        NewsVideoPlayer(
+                                            videoUri = android.net.Uri.parse(secUriStr),
+                                            isPlaying = isVideoPlaying,
+                                            speed = project.videoSpeed,
+                                            volume = project.secondaryMediaVolume,
+                                            showControls = false,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        AsyncImage(
+                                            model = secUriStr,
+                                            contentDescription = "ग्राउंड फुटेज",
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    }
                                 } else {
                                     Box(
                                         modifier = Modifier.fillMaxSize(),
@@ -313,19 +391,31 @@ fun NewsOverlayFrame(
                             Box(
                                 modifier = Modifier
                                     .padding(8.dp)
-                                    .size(width = 110.dp, height = 75.dp)
+                                    .size(width = 112.dp, height = 76.dp)
                                     .align(Alignment.CenterEnd)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(Color(0xFF0F172A))
                                     .border(1.5.dp, NewsGold, RoundedCornerShape(6.dp))
+                                    .testTag("pip_video_layer_box")
                             ) {
-                                if (!project.secondaryMediaUri.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = project.secondaryMediaUri,
-                                        contentDescription = "PIP मीडिया",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
+                                if (!secUriStr.isNullOrBlank()) {
+                                    if (secIsVideo) {
+                                        NewsVideoPlayer(
+                                            videoUri = android.net.Uri.parse(secUriStr),
+                                            isPlaying = isVideoPlaying,
+                                            speed = project.videoSpeed,
+                                            volume = project.secondaryMediaVolume,
+                                            showControls = false,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        AsyncImage(
+                                            model = secUriStr,
+                                            contentDescription = "PIP मीडिया",
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    }
                                 } else {
                                     Box(
                                         modifier = Modifier.fillMaxSize(),
@@ -340,7 +430,7 @@ fun NewsOverlayFrame(
                                         .padding(horizontal = 4.dp, vertical = 1.dp)
                                         .align(Alignment.TopStart)
                                 ) {
-                                    Text("लाइव", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                    Text(if (secIsVideo) "▶ PIP" else "लाइव", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -378,6 +468,38 @@ fun NewsOverlayFrame(
                         Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(cBottom).align(Alignment.BottomCenter).background(Color.Black))
                     }
                 }
+            }
+        }
+
+        // ================= INDEPENDENT PHOTO-ON-VIDEO OVERLAY LAYER =================
+        if (!project.photoOverlayUri.isNullOrBlank()) {
+            val photoW = (92f * project.photoOverlayScale.coerceIn(0.4f, 2.2f)).dp
+            val photoH = (66f * project.photoOverlayScale.coerceIn(0.4f, 2.2f)).dp
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp)
+                    .offset { IntOffset(project.photoOverlayOffsetX.roundToInt(), project.photoOverlayOffsetY.roundToInt()) }
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            dispatchDrag("PHOTO_OVERLAY", dragAmount.x, dragAmount.y)
+                        }
+                    }
+                    .size(width = photoW, height = photoH)
+                    .graphicsLayer { alpha = project.photoOverlayOpacity.coerceIn(0.2f, 1.0f) }
+                    .shadow(6.dp, RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xAA0F172A))
+                    .border(1.5.dp, NewsGold, RoundedCornerShape(6.dp))
+                    .testTag("photo_overlay_layer")
+            ) {
+                AsyncImage(
+                    model = project.photoOverlayUri,
+                    contentDescription = "वीडियो पर फ़ोटो लेयर",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
             }
         }
 
@@ -528,6 +650,21 @@ fun NewsOverlayFrame(
             val displayClockText = project.manualClockText.ifBlank { currentTimeString }
             val displayLiveText = project.liveBadgeText.ifBlank { "LIVE" }
 
+            // Bottom legibility gradient scrim so white/gold broadcast text is sharp over bright video
+            if (project.showHeadline || project.showTicker || project.showReporterCard) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.34f)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0x99050914), Color(0xCC050914))
+                            )
+                        )
+                )
+            }
+
             // Main Top Bar Row
             Row(
                 modifier = Modifier
@@ -536,40 +673,83 @@ fun NewsOverlayFrame(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                // Left Column: Top-Left Logo / Badges / Left-positioned LIVE or Clock
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                // Left Column: Top-Left Logo / LIVE / Location / Left-positioned Clock
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.Start
                 ) {
-                    if (project.showLogo && project.logoPosition == "TOP_LEFT") {
-                        ChannelLogoOverlay(
-                            logoType = project.logoType,
-                            customLogoUri = project.customLogoUri,
-                            scale = project.logoScale,
-                            opacity = project.logoOpacity,
-                            logoAnimation = project.logoAnimation,
-                            channelName = project.channelName,
-                            location = project.location,
-                            modifier = Modifier
-                                .offset { IntOffset(project.logoOffsetX.roundToInt(), project.logoOffsetY.roundToInt()) }
-                                .pointerInput(Unit) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        dispatchDrag("LOGO", dragAmount.x, dragAmount.y)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (project.showLogo && project.logoPosition == "TOP_LEFT") {
+                            ChannelLogoOverlay(
+                                logoType = project.logoType,
+                                customLogoUri = project.customLogoUri,
+                                scale = project.logoScale,
+                                opacity = project.logoOpacity,
+                                logoAnimation = project.logoAnimation,
+                                channelName = project.channelName,
+                                location = project.location,
+                                modifier = Modifier
+                                    .offset { IntOffset(project.logoOffsetX.roundToInt(), project.logoOffsetY.roundToInt()) }
+                                    .pointerInput(Unit) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            dispatchDrag("LOGO", dragAmount.x, dragAmount.y)
+                                        }
                                     }
-                                }
-                        )
-                    }
+                            )
+                        }
 
-                    if (project.showLiveBadge && project.liveBadgePosition == "TOP_LEFT") {
-                        LiveBadgeChip(
-                            text = displayLiveText,
-                            pulseAlpha = pulseAlpha,
-                            scale = project.liveBadgeScale,
-                            offsetX = project.liveBadgeOffsetX,
-                            offsetY = project.liveBadgeOffsetY,
-                            onDrag = { dx, dy -> dispatchDrag("LIVE_BADGE", dx, dy) }
-                        )
+                        if (project.showLiveBadge && project.liveBadgePosition == "TOP_LEFT") {
+                            LiveBadgeChip(
+                                text = displayLiveText,
+                                pulseAlpha = pulseAlpha,
+                                scale = project.liveBadgeScale,
+                                offsetX = project.liveBadgeOffsetX,
+                                offsetY = project.liveBadgeOffsetY,
+                                onDrag = { dx, dy -> dispatchDrag("LIVE_BADGE", dx, dy) }
+                            )
+                        }
+
+                        if (project.showLocation && project.location.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(project.locationOffsetX.roundToInt(), project.locationOffsetY.roundToInt()) }
+                                    .pointerInput(Unit) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            dispatchDrag("LOCATION", dragAmount.x, dragAmount.y)
+                                        }
+                                    }
+                                    .background(
+                                        Color(0xD90F172A),
+                                        RoundedCornerShape(4.dp)
+                                    )
+                                    .border(0.7.dp, NewsGold.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LocationOn,
+                                        contentDescription = "स्थान",
+                                        tint = NewsAmber,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = project.location,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (project.showClock && project.clockPosition == "TOP_LEFT" && displayClockText.isNotEmpty()) {
@@ -583,22 +763,11 @@ fun NewsOverlayFrame(
                     }
                 }
 
-                // Right Column: Top-Right Logo (Default), Location, Right-positioned LIVE or Clock
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                // Right Column: Top-Right Logo (Default) + Clock/LIVE neatly stacked underneath so zero crowding
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.End
                 ) {
-                    if (project.showLiveBadge && project.liveBadgePosition == "TOP_RIGHT") {
-                        LiveBadgeChip(
-                            text = displayLiveText,
-                            pulseAlpha = pulseAlpha,
-                            scale = project.liveBadgeScale,
-                            offsetX = project.liveBadgeOffsetX,
-                            offsetY = project.liveBadgeOffsetY,
-                            onDrag = { dx, dy -> dispatchDrag("LIVE_BADGE", dx, dy) }
-                        )
-                    }
-
                     if (project.showLogo && project.logoPosition == "TOP_RIGHT") {
                         ChannelLogoOverlay(
                             logoType = project.logoType,
@@ -619,41 +788,15 @@ fun NewsOverlayFrame(
                         )
                     }
 
-                    if (project.showLocation && project.location.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(project.locationOffsetX.roundToInt(), project.locationOffsetY.roundToInt()) }
-                                .pointerInput(Unit) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        dispatchDrag("LOCATION", dragAmount.x, dragAmount.y)
-                                    }
-                                }
-                                .background(
-                                    Color(0xCC0F172A),
-                                    RoundedCornerShape(4.dp)
-                                )
-                                .border(0.5.dp, Color(0x66FFFFFF), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.LocationOn,
-                                    contentDescription = "स्थान",
-                                    tint = NewsAmber,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = project.location,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 10.sp
-                                )
-                            }
-                        }
+                    if (project.showLiveBadge && project.liveBadgePosition == "TOP_RIGHT") {
+                        LiveBadgeChip(
+                            text = displayLiveText,
+                            pulseAlpha = pulseAlpha,
+                            scale = project.liveBadgeScale,
+                            offsetX = project.liveBadgeOffsetX,
+                            offsetY = project.liveBadgeOffsetY,
+                            onDrag = { dx, dy -> dispatchDrag("LIVE_BADGE", dx, dy) }
+                        )
                     }
 
                     if (project.showClock && project.clockPosition == "TOP_RIGHT" && displayClockText.isNotEmpty()) {
@@ -794,7 +937,7 @@ fun NewsOverlayFrame(
                 }
 
                 // Main News Headline Card (when in BOTTOM position)
-                if (project.showHeadline && project.headline.isNotBlank() && project.headlinePosition == "BOTTOM") {
+                if (project.showHeadline && activeHeadline.isNotBlank() && project.headlinePosition == "BOTTOM") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -811,17 +954,22 @@ fun NewsOverlayFrame(
                             }
                     ) {
                         MainHeadlineCard(
-                            category = project.category,
-                            headline = project.headline,
-                            subHeadline = project.subHeadline,
+                            category = activeCategory,
+                            headline = activeHeadline,
+                            subHeadline = activeSubHeadline,
                             primaryColor = primaryColor,
-                            animationStyle = project.headlineAnimation
+                            animationStyle = project.headlineAnimation,
+                            breakingEffectStyle = project.breakingEffectStyle,
+                            transitionProgress = breakingState.transitionProgress,
+                            isInTransition = breakingState.isInTransition,
+                            sirenPhaseA = breakingState.sirenPhaseA,
+                            indexBadge = activeIndexBadge
                         )
                     }
                 }
 
                 // Scrolling Ticker Tape (when in BOTTOM position)
-                if (project.showTicker && project.tickerText.isNotBlank() && project.tickerPosition == "BOTTOM") {
+                if (project.showTicker && activeTickerText.isNotBlank() && project.tickerPosition == "BOTTOM") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -838,7 +986,7 @@ fun NewsOverlayFrame(
                             }
                     ) {
                         ScrollingTicker(
-                            tickerText = project.tickerText,
+                            tickerText = activeTickerText,
                             tagText = project.tickerTagText,
                             tickerSpeed = project.tickerSpeed,
                             animationStyle = project.tickerAnimation,
@@ -849,7 +997,7 @@ fun NewsOverlayFrame(
             }
 
             // Headline in CENTER position (Pop / Breaking Style)
-            if (project.showHeadline && project.headline.isNotBlank() && project.headlinePosition == "CENTER") {
+            if (project.showHeadline && activeHeadline.isNotBlank() && project.headlinePosition == "CENTER") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(0.96f)
@@ -867,17 +1015,22 @@ fun NewsOverlayFrame(
                         }
                 ) {
                     MainHeadlineCard(
-                        category = project.category,
-                        headline = project.headline,
-                        subHeadline = project.subHeadline,
+                        category = activeCategory,
+                        headline = activeHeadline,
+                        subHeadline = activeSubHeadline,
                         primaryColor = primaryColor,
-                        animationStyle = project.headlineAnimation
+                        animationStyle = project.headlineAnimation,
+                        breakingEffectStyle = project.breakingEffectStyle,
+                        transitionProgress = breakingState.transitionProgress,
+                        isInTransition = breakingState.isInTransition,
+                        sirenPhaseA = breakingState.sirenPhaseA,
+                        indexBadge = activeIndexBadge
                     )
                 }
             }
 
             // Headline in TOP position
-            if (project.showHeadline && project.headline.isNotBlank() && project.headlinePosition == "TOP") {
+            if (project.showHeadline && activeHeadline.isNotBlank() && project.headlinePosition == "TOP") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -896,17 +1049,22 @@ fun NewsOverlayFrame(
                         }
                 ) {
                     MainHeadlineCard(
-                        category = project.category,
-                        headline = project.headline,
-                        subHeadline = project.subHeadline,
+                        category = activeCategory,
+                        headline = activeHeadline,
+                        subHeadline = activeSubHeadline,
                         primaryColor = primaryColor,
-                        animationStyle = project.headlineAnimation
+                        animationStyle = project.headlineAnimation,
+                        breakingEffectStyle = project.breakingEffectStyle,
+                        transitionProgress = breakingState.transitionProgress,
+                        isInTransition = breakingState.isInTransition,
+                        sirenPhaseA = breakingState.sirenPhaseA,
+                        indexBadge = activeIndexBadge
                     )
                 }
             }
 
             // Scrolling Ticker in TOP position
-            if (project.showTicker && project.tickerText.isNotBlank() && project.tickerPosition == "TOP") {
+            if (project.showTicker && activeTickerText.isNotBlank() && project.tickerPosition == "TOP") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -924,7 +1082,7 @@ fun NewsOverlayFrame(
                         }
                 ) {
                     ScrollingTicker(
-                        tickerText = project.tickerText,
+                        tickerText = activeTickerText,
                         tagText = project.tickerTagText,
                         tickerSpeed = project.tickerSpeed,
                         animationStyle = project.tickerAnimation,
@@ -959,25 +1117,27 @@ private fun LiveBadgeChip(
                 }
             }
             .background(
-                Color.Red.copy(alpha = pulseAlpha),
+                Brush.horizontalGradient(listOf(Color(0xFFE53935), Color(0xFFB71C1C))),
                 RoundedCornerShape(4.dp)
             )
+            .border(0.7.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
             .padding(horizontal = 6.dp, vertical = 3.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Box(
                 modifier = Modifier
                     .size(6.dp)
-                    .background(Color.White, CircleShape)
+                    .background(Color.White.copy(alpha = pulseAlpha.coerceIn(0.25f, 1f)), CircleShape)
             )
             Text(
                 text = text,
                 color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp
+                fontWeight = FontWeight.Black,
+                fontSize = 10.sp,
+                letterSpacing = 0.5.sp
             )
         }
     }
@@ -1114,7 +1274,12 @@ private fun MainHeadlineCard(
     headline: String,
     subHeadline: String,
     primaryColor: Color,
-    animationStyle: String = "SHINE_SWEEP"
+    animationStyle: String = "SHINE_SWEEP",
+    breakingEffectStyle: String = "SLIDE_FLASH",
+    transitionProgress: Float = 1f,
+    isInTransition: Boolean = false,
+    sirenPhaseA: Boolean = true,
+    indexBadge: String? = null
 ) {
     val transition = rememberInfiniteTransition(label = "headlineAnim")
     val animPhase by transition.animateFloat(
@@ -1136,16 +1301,36 @@ private fun MainHeadlineCard(
         label = "headlinePulse"
     )
 
-    val cardScale = if (animationStyle == "ZOOM_POP") 1f + (pulseFactor * 0.028f) else 1f
-    val borderBrush = when (animationStyle) {
-        "PULSE_GLOW" -> Brush.horizontalGradient(
+    val p = transitionProgress.coerceIn(0f, 1f)
+    val invP = 1f - p
+    val baseScale = if (animationStyle == "ZOOM_POP") 1f + (pulseFactor * 0.028f) else 1f
+    val effectScaleX = when {
+        isInTransition && breakingEffectStyle == "STAMP_SLAM" -> 1f + invP * 0.22f
+        isInTransition && breakingEffectStyle == "ZOOM_BURST_ALERT" -> 0.85f + p * 0.15f + (if (p < 0.7f) 0.05f else 0f)
+        else -> 1f
+    }
+    val effectScaleY = when {
+        isInTransition && breakingEffectStyle == "FLIP_TICKER" -> kotlin.math.abs(p * 2f - 1f).coerceIn(0.15f, 1f)
+        else -> effectScaleX
+    }
+    val slideOffsetPx = when {
+        isInTransition && breakingEffectStyle == "SLIDE_FLASH" -> invP * 140f
+        isInTransition && breakingEffectStyle == "NEON_STRIP_WIPE" -> -invP * 110f
+        else -> 0f
+    }
+    val sirenColor = if (sirenPhaseA) Color(0xFFFF1744) else Color(0xFF00B0FF)
+    val borderBrush = when {
+        breakingEffectStyle == "SIREN_PULSE" -> Brush.horizontalGradient(listOf(sirenColor, NewsGold, sirenColor))
+        isInTransition && breakingEffectStyle == "NEON_STRIP_WIPE" -> Brush.horizontalGradient(listOf(Color.Cyan, NewsGold, Color.Cyan))
+        isInTransition && breakingEffectStyle == "STAMP_SLAM" -> Brush.horizontalGradient(listOf(NewsGold, Color.White, NewsGold))
+        animationStyle == "PULSE_GLOW" -> Brush.horizontalGradient(
             listOf(NewsGold.copy(alpha = pulseFactor), primaryColor.copy(alpha = pulseFactor), NewsGold.copy(alpha = pulseFactor))
         )
-        "NEON_FLASH" -> {
+        animationStyle == "NEON_FLASH" -> {
             val flashColor = if (pulseFactor > 0.68f) Color.Cyan else NewsGold
             Brush.horizontalGradient(listOf(flashColor, primaryColor, flashColor))
         }
-        "SHINE_SWEEP" -> Brush.horizontalGradient(
+        animationStyle == "SHINE_SWEEP" -> Brush.horizontalGradient(
             listOf(primaryColor, NewsGold, Color.White.copy(alpha = 0.8f))
         )
         else -> Brush.horizontalGradient(listOf(primaryColor, Color(0x66FFFFFF)))
@@ -1155,61 +1340,91 @@ private fun MainHeadlineCard(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
+                translationX = slideOffsetPx
+                scaleX = baseScale * effectScaleX
+                scaleY = baseScale * effectScaleY
+                alpha = if (isInTransition && breakingEffectStyle != "NONE") (0.45f + p * 0.55f).coerceIn(0.45f, 1f) else 1f
             }
             .shadow(8.dp)
     ) {
-        // Category Ribbon (ब्रेकिंग न्यूज़ / विशेष ख़बर)
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                .background(
-                    brush = Brush.horizontalGradient(
-                        listOf(primaryColor, NewsRedDark, Color(0xFF1E293B))
-                    )
-                )
-                .border(
-                    width = 0.7.dp,
-                    color = if (animationStyle == "NEON_FLASH" && pulseFactor > 0.7f) Color.Cyan else NewsGold,
-                    shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
-                )
+        // Category Ribbon + optional Multi-Breaking Index Badge (1/3)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (animationStyle == "SHINE_SWEEP" || animationStyle == "SLIDE_REVEAL") {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colorStops = arrayOf(
-                                    (animPhase - 0.25f).coerceIn(0f, 1f) to Color.Transparent,
-                                    animPhase.coerceIn(0f, 1f) to Color.White.copy(alpha = 0.42f),
-                                    (animPhase + 0.25f).coerceIn(0f, 1f) to Color.Transparent
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                    .background(
+                        brush = Brush.horizontalGradient(
+                            if (breakingEffectStyle == "SIREN_PULSE" && isInTransition) {
+                                listOf(sirenColor, primaryColor, Color(0xFF0D47A1))
+                            } else {
+                                listOf(primaryColor, NewsRedDark, Color(0xFF1E293B))
+                            }
+                        )
+                    )
+                    .border(
+                        width = 0.7.dp,
+                        color = if (animationStyle == "NEON_FLASH" && pulseFactor > 0.7f) Color.Cyan else NewsGold,
+                        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+                    )
+            ) {
+                if (animationStyle == "SHINE_SWEEP" || animationStyle == "SLIDE_REVEAL" || isInTransition) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        (animPhase - 0.25f).coerceIn(0f, 1f) to Color.Transparent,
+                                        animPhase.coerceIn(0f, 1f) to Color.White.copy(alpha = 0.42f),
+                                        (animPhase + 0.25f).coerceIn(0f, 1f) to Color.Transparent
+                                    )
                                 )
                             )
-                        )
-                )
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .background(
+                                if (breakingEffectStyle == "SIREN_PULSE") sirenColor
+                                else if (animationStyle != "NONE") NewsGold.copy(alpha = pulseFactor)
+                                else NewsGold,
+                                CircleShape
+                            )
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = category.ifBlank { "ब्रेकिंग न्यूज़" }.uppercase(),
+                        color = NewsGold,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.5.sp
+                    )
+                }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
+
+            if (indexBadge != null) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
-                        .background(
-                            if (animationStyle != "NONE") NewsGold.copy(alpha = pulseFactor) else NewsGold,
-                            CircleShape
-                        )
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = category.ifBlank { "ब्रेकिंग न्यूज़" }.uppercase(),
-                    color = NewsGold,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 10.sp,
-                    letterSpacing = 0.5.sp
-                )
+                        .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                        .background(if (isInTransition) NewsGold else Color(0xFF0F172A))
+                        .border(0.7.dp, NewsGold, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "ब्रेकिंग $indexBadge",
+                        color = if (isInTransition) Color.Black else NewsGold,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 9.sp
+                    )
+                }
             }
         }
 
@@ -1223,13 +1438,38 @@ private fun MainHeadlineCard(
                     )
                 )
                 .border(
-                    width = if (animationStyle == "PULSE_GLOW" || animationStyle == "NEON_FLASH") 1.5.dp else 1.dp,
+                    width = if (animationStyle == "PULSE_GLOW" || animationStyle == "NEON_FLASH" || breakingEffectStyle == "SIREN_PULSE" || isInTransition) 1.6.dp else 1.dp,
                     brush = borderBrush,
                     shape = RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp)
                 )
         ) {
-            // Animated Shine Sweep or Slide Reveal Highlight inside Banner
-            if (animationStyle == "SHINE_SWEEP") {
+            if (isInTransition && breakingEffectStyle == "SLIDE_FLASH") {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(Color.White.copy(alpha = (invP * 0.32f).coerceIn(0f, 0.35f)))
+                )
+            } else if (isInTransition && breakingEffectStyle == "NEON_STRIP_WIPE") {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    (p - 0.18f).coerceIn(0f, 1f) to Color.Transparent,
+                                    p.coerceIn(0f, 1f) to Color.Cyan.copy(alpha = 0.45f),
+                                    (p + 0.18f).coerceIn(0f, 1f) to Color.Transparent
+                                )
+                            )
+                        )
+                )
+            } else if (isInTransition && breakingEffectStyle == "ZOOM_BURST_ALERT") {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(NewsRedPrimary.copy(alpha = (invP * 0.30f).coerceIn(0f, 0.30f)))
+                )
+            } else if (animationStyle == "SHINE_SWEEP") {
                 Box(
                     modifier = Modifier
                         .matchParentSize()

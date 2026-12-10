@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.example.data.model.BreakingNewsManager
 import com.example.data.model.NewsProject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -294,11 +295,22 @@ object GalleryMediaSaver {
             canvas.drawText("${project.reporterRole} • ${project.location}", 44f, height - 218f, textPaint)
         }
 
+        val breakingQueue = BreakingNewsManager.resolveEffectiveQueue(project)
+        val activeBreaking = breakingQueue.getOrElse(project.multiBreakingActiveIndex.coerceIn(0, breakingQueue.lastIndex)) {
+            breakingQueue.first()
+        }
+        val activeTicker = activeBreaking.tickerText.ifBlank { project.tickerText }
+
         // Headline Banner Ribbon
         canvas.drawRect(0f, height - 190f, 260f, height - 150f, themePaint)
         textPaint.color = android.graphics.Color.parseColor("#FFD54F")
         textPaint.textSize = 22f
-        canvas.drawText(project.category.uppercase(), 16f, height - 162f, textPaint)
+        val catRibbon = if (project.multiBreakingEnabled && breakingQueue.size > 1) {
+            "${activeBreaking.category.uppercase()} (${project.multiBreakingActiveIndex + 1}/${breakingQueue.size})"
+        } else {
+            activeBreaking.category.uppercase()
+        }
+        canvas.drawText(catRibbon, 16f, height - 162f, textPaint)
 
         // Headline Main Card
         val headPaint = Paint().apply {
@@ -309,12 +321,12 @@ object GalleryMediaSaver {
 
         textPaint.color = android.graphics.Color.WHITE
         textPaint.textSize = 34f
-        canvas.drawText(project.headline.take(45), 24f, height - 105f, textPaint)
+        canvas.drawText(activeBreaking.headline.take(45), 24f, height - 105f, textPaint)
 
-        if (project.subHeadline.isNotBlank()) {
+        if (activeBreaking.subHeadline.isNotBlank()) {
             textPaint.color = android.graphics.Color.parseColor("#FFCA28")
             textPaint.textSize = 22f
-            canvas.drawText(project.subHeadline.take(60), 24f, height - 70f, textPaint)
+            canvas.drawText(activeBreaking.subHeadline.take(60), 24f, height - 70f, textPaint)
         }
 
         // Ticker Tape
@@ -338,7 +350,7 @@ object GalleryMediaSaver {
 
         textPaint.color = android.graphics.Color.WHITE
         textPaint.textSize = 20f
-        canvas.drawText(project.tickerText, 170f, height - 20f, textPaint)
+        canvas.drawText(activeTicker, 170f, height - 20f, textPaint)
 
         // Save Bitmap to MediaStore
         saveBitmapToMediaStore(context, bitmap, "HK_NEWS_POSTER_${System.currentTimeMillis()}")

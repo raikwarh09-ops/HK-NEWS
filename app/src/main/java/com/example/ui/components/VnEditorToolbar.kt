@@ -551,22 +551,38 @@ private fun VnInspectorContent(
 
                 // 4: VN Rotate, Mirror, Flip, Crop Aspect
                 4 -> {
+                    Text("वीडियो रोटेशन (Video Rotation):", color = Color.LightGray, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(0f to "0°", 90f to "90°", 180f to "180°", 270f to "270°").forEach { (deg, label) ->
+                            val sel = project.vnRotationDegrees == deg
+                            Button(
+                                onClick = {
+                                    // Set rotation directly to deg
+                                    while (project.vnRotationDegrees != deg) {
+                                        onRotate90()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = if (sel) Color(0xFF006064) else VnSurface),
+                                modifier = Modifier.weight(1f).height(38.dp),
+                                shape = RoundedCornerShape(6.dp),
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text(label, fontSize = 10.sp, color = if (sel) Color.White else Color.LightGray, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Button(
-                            onClick = onRotate90,
-                            colors = ButtonDefaults.buttonColors(containerColor = if (project.vnRotationDegrees != 0f) Color(0xFF006064) else VnSurface),
-                            modifier = Modifier.weight(1f).height(44.dp),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("🔄 रोटेट (${project.vnRotationDegrees.toInt()}°)", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                        Button(
                             onClick = onToggleMirrorHorizontal,
                             colors = ButtonDefaults.buttonColors(containerColor = if (project.vnMirrorHorizontal) Color(0xFF006064) else VnSurface),
-                            modifier = Modifier.weight(1f).height(44.dp),
+                            modifier = Modifier.weight(1f).height(40.dp),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text("🪞 मिरर ↔", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
@@ -574,7 +590,7 @@ private fun VnInspectorContent(
                         Button(
                             onClick = onToggleFlipVertical,
                             colors = ButtonDefaults.buttonColors(containerColor = if (project.vnFlipVertical) Color(0xFF006064) else VnSurface),
-                            modifier = Modifier.weight(1f).height(44.dp),
+                            modifier = Modifier.weight(1f).height(40.dp),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text("↕️ फ्लिप ↕", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
@@ -869,6 +885,13 @@ private fun VnInspectorContent(
                 11 -> {
                     val animFilters = listOf(
                         "NONE" to "बंद (None)",
+                        "3D_NEWS_FLIP" to "🎲 3D न्यूज़ फ़्लिप",
+                        "3D_CUBE_SPIN" to "🧊 3D क्यूब रोटेशन",
+                        "3D_PAGE_CURL" to "📄 3D पेज कर्ल",
+                        "3D_ZOOM_VORTEX" to "🌀 3D ज़ूम वर्टेक्स",
+                        "3D_NEON_WAVE" to "✨ 3D नियॉन वेव",
+                        "3D_PERSPECTIVE_TILT" to "📐 3D पर्सपेक्टिव",
+                        "3D_HOLOGRAM" to "🔮 3D होलोग्राम",
                         "NEON_PULSE_WAVE" to "⚡ नियॉन पल्स वेव",
                         "GOLDEN_SPARKLE" to "✨ गोल्डन स्पार्कल",
                         "LIGHT_LEAK_SWEEP" to "🌅 लाइट लीक स्वीप",
@@ -928,7 +951,12 @@ private fun VnInspectorContent(
                                     .border(0.8.dp, if (sel) Color.White else VnCyan.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                                     .clickable {
                                         onUpdateVoiceChanger(id)
-                                        NewsAudioEffects.playVoiceEffectPreview(id, NewsAudioEffects.resolveDefaultPitch(id))
+                                        NewsAudioEffects.speakTextWithVoiceEffect(
+                                            ctx,
+                                            project.headline,
+                                            id,
+                                            NewsAudioEffects.resolveDefaultPitch(id)
+                                        )
                                     }
                                     .padding(horizontal = 9.dp, vertical = 7.dp)
                             ) {
@@ -961,7 +989,11 @@ private fun VnInspectorContent(
                                     .border(0.7.dp, if (sel) Color.White else Color(0x33FFFFFF), RoundedCornerShape(6.dp))
                                     .clickable {
                                         onUpdateVoiceChanger(id)
-                                        NewsAudioEffects.playVoiceEffectPreview(id, NewsAudioEffects.resolveDefaultPitch(id))
+                                        if (id == "NORMAL") {
+                                            NewsAudioEffects.stopSpeech()
+                                        } else {
+                                            NewsAudioEffects.playVoiceEffectPreview(id, NewsAudioEffects.resolveDefaultPitch(id))
+                                        }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
@@ -984,10 +1016,10 @@ private fun VnInspectorContent(
                         Button(
                             onClick = { NewsAudioEffects.playVoiceEffectPreview(project.voiceChangerEffect, project.audioPitch) },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF006064)),
-                            modifier = Modifier.weight(1f).height(42.dp).testTag("vn_test_voice_btn"),
+                            modifier = Modifier.weight(0.9f).height(42.dp).testTag("vn_test_voice_btn"),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("🔊 साउंड टेस्ट", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("🔊 टेस्ट", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                         Button(
                             onClick = {
@@ -999,10 +1031,17 @@ private fun VnInspectorContent(
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
-                            modifier = Modifier.weight(1.2f).height(42.dp).testTag("vn_speak_chatgpt_btn"),
+                            modifier = Modifier.weight(1.3f).height(42.dp).testTag("vn_speak_chatgpt_btn"),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("🗣️ ChatGPT वॉइस सुनें", color = NewsGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("🗣️ ChatGPT सुनें", color = NewsGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { NewsAudioEffects.stopSpeech() },
+                            modifier = Modifier.weight(0.75f).height(42.dp).testTag("vn_stop_chatgpt_btn"),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("⏹️ रोकें", color = Color(0xFFFF8A80), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

@@ -530,6 +530,64 @@
           </div>
 
           <div class="card">
+            <div class="card-title">
+              <span>🚨 एक से अधिक ब्रेकिंग न्यूज़ + इफ़ेक्ट (Queue)</span>
+              <input type="checkbox" id="multiBreakingEnabled" />
+            </div>
+            <div class="row-2">
+              <label class="field">ब्रेकिंग ट्रांज़िशन इफ़ेक्ट (7 Effects)
+                <select id="breakingEffectStyle">
+                  <option value="SLIDE_FLASH">⚡ स्लाइड + फ्लैश</option>
+                  <option value="STAMP_SLAM">💥 स्टैम्प स्लैम ज़ूम</option>
+                  <option value="SIREN_PULSE">🚨 सायरन पल्स बॉर्डर</option>
+                  <option value="FLIP_TICKER">🔄 3D फ्लिप न्यूज़ बार</option>
+                  <option value="ZOOM_BURST_ALERT">🎯 ज़ूम बर्स्ट अलर्ट</option>
+                  <option value="NEON_STRIP_WIPE">✨ नीयन स्ट्रिप वाइप</option>
+                  <option value="NONE">➖ कोई इफ़ेक्ट नहीं</option>
+                </select>
+              </label>
+              <label class="field">बदलने का समय (Interval)
+                <select id="multiBreakingIntervalSec">
+                  <option value="3">3 सेकंड</option>
+                  <option value="5" selected>5 सेकंड</option>
+                  <option value="8">8 सेकंड</option>
+                  <option value="10">10 सेकंड</option>
+                  <option value="15">15 सेकंड</option>
+                  <option value="20">20 सेकंड</option>
+                  <option value="25">25 सेकंड</option>
+                </select>
+              </label>
+            </div>
+            <label class="check-row" style="margin-bottom:8px;">
+              <input type="checkbox" id="breakingSirenToggle" checked />
+              <span>🔊 ख़बर बदलने पर सायरन / अलर्ट साउंड चलाएं</span>
+            </label>
+            <div class="row-2">
+              <label class="field">नई ब्रेकिंग श्रेणी (वैकल्पिक)
+                <input type="text" id="breakingAddCat" placeholder="ब्रेकिंग न्यूज़" />
+              </label>
+              <label class="field">उप-हेडलाइन (वैकल्पिक)
+                <input type="text" id="breakingAddSub" placeholder="पूरी जानकारी यहाँ लिखें" />
+              </label>
+            </div>
+            <label class="field">नई ब्रेकिंग हेडलाइन जोड़ें
+              <input type="text" id="breakingAddHeadline" placeholder="जैसे: राजधानी में बड़ा फैसला, देखें ताज़ा अपडेट..." />
+            </label>
+            <label class="field">नई ब्रेकिंग पट्टी (Ticker - वैकल्पिक)
+              <input type="text" id="breakingAddTicker" placeholder="खाली छोड़ने पर हेडलाइन पट्टी में चलेगी" />
+            </label>
+            <div class="btn-row" style="margin-top:4px;">
+              <button class="btn btn-primary" id="btnAddBreakingItem">➕ नई ब्रेकिंग जोड़ें</button>
+              <button class="btn" id="btnAddCurrentToBreaking">📋 वर्तमान हेडलाइन जोड़ें</button>
+            </div>
+            <div class="btn-row" style="margin-top:4px;">
+              <button class="btn" id="btnPrevBreaking">◀ पिछली ब्रेकिंग</button>
+              <button class="btn" id="btnNextBreaking">अगली ब्रेकिंग ▶</button>
+            </div>
+            <div id="breakingQueueList" style="display:flex;flex-direction:column;gap:5px;margin-top:8px;"></div>
+          </div>
+
+          <div class="card">
             <div class="card-title">📋 हिंदी न्यूज़ हेडलाइन टेम्पलेट्स (8 Presets)</div>
             <div id="headlineTemplatesList" style="display:flex;flex-direction:column;gap:5px;"></div>
           </div>
@@ -719,7 +777,7 @@
           </div>
 
           <div class="card">
-            <div class="card-title">📑 लेआउट मोड (Split Screen / PIP)</div>
+            <div class="card-title">📑 मल्टी-लेयर: वीडियो में वीडियो, फ़ोटो व वॉइस (Add &amp; Delete)</div>
             <div class="row-2">
               <label class="field">स्क्रीन लेआउट
                 <select id="layoutMode">
@@ -728,9 +786,33 @@
                   <option value="PIP_CORNER">PIP बॉक्स (Corner Window)</option>
                 </select>
               </label>
-              <button class="btn btn-primary" style="align-self:end;justify-content:center;" onclick="document.getElementById('secondaryMediaInput').click()">
-                ➕ दूसरी वीडियो/फ़ोटो चुनें
+              <label class="field">दूसरी वीडियो वॉल्यूम (<span id="secVolLbl">80%</span>)
+                <input type="range" id="secMediaVol" min="0" max="150" value="80" />
+              </label>
+            </div>
+            <div class="row-2">
+              <button class="btn btn-primary" style="justify-content:center;" onclick="document.getElementById('secondaryMediaInput').click()">
+                ➕ वीडियो में वीडियो (PIP)
               </button>
+              <button class="btn btn-red" id="btnDeleteSecondaryMedia" style="justify-content:center;">
+                🗑️ PIP वीडियो हटाएँ
+              </button>
+            </div>
+            <div class="row-2">
+              <button class="btn btn-cyan" style="justify-content:center;" onclick="document.getElementById('photoOverlayInput').click()">
+                🖼️ वीडियो में फ़ोटो लेयर
+              </button>
+              <button class="btn btn-red" id="btnDeletePhotoOverlay" style="justify-content:center;">
+                🗑️ फ़ोटो लेयर हटाएँ
+              </button>
+            </div>
+            <div class="row-2">
+              <label class="field">फ़ोटो लेयर साइज़ (<span id="photoOverlayScaleLbl">100%</span>)
+                <input type="range" id="photoOverlayScale" min="0.4" max="2.0" step="0.05" value="1.0" />
+              </label>
+              <label class="field">फ़ोटो पारदर्शिता (<span id="photoOverlayOpacityLbl">100%</span>)
+                <input type="range" id="photoOverlayOpacity" min="0.2" max="1.0" step="0.05" value="1.0" />
+              </label>
             </div>
           </div>
 
@@ -1126,6 +1208,19 @@
             </div>
           </div>
 
+          <div class="card" style="border-color:rgba(0,229,255,0.4);">
+            <div class="card-title">🎙️ अलग वॉइस लेयर (Voice Add &amp; Delete)</div>
+            <div class="row-3">
+              <button class="btn btn-primary" id="btnRecordVoiceLayer" style="justify-content:center;">🎙️ रिकॉर्ड</button>
+              <button class="btn btn-cyan" onclick="document.getElementById('voiceAudioInput').click()" style="justify-content:center;">🎵 ऑडियो जोड़ें</button>
+              <button class="btn btn-red" id="btnDeleteVoiceLayer" style="justify-content:center;">🗑️ हटाएँ</button>
+            </div>
+            <div style="font-size:10px;color:#00e5ff;" id="voiceLayerStatus">कोई अतिरिक्त वॉइस लेयर नहीं जुड़ी है</div>
+            <label class="field">वॉइस लेयर वॉल्यूम (<span id="voiceLayerVolLbl">100%</span>)
+              <input type="range" id="voiceLayerVol" min="0" max="150" value="100" />
+            </label>
+          </div>
+
           <div class="card">
             <div class="card-title">🔊 ऑडियो मिक्सर (200% Boost, Ducking &amp; Fade)</div>
             <label class="field">मास्टर वॉल्यूम बूस्ट (<span id="volBoostLbl">100%</span>)
@@ -1154,10 +1249,22 @@
         <!-- TAB 6: MEDIA, SAVED PROJECTS & SHORTCUTS -->
         <div class="tab-panel" id="tab-mediasave" style="display:none;">
           <div class="card">
-            <div class="card-title">📁 मीडिया स्रोत व एक्सपोर्ट मेनू</div>
+            <div class="card-title">📁 मीडिया व लेयर प्रबंधक (Add &amp; Delete)</div>
             <div class="row-2">
               <button class="btn btn-primary" onclick="document.getElementById('mediaInput').click()">📁 मुख्य वीडियो/फ़ोटो</button>
-              <button class="btn" onclick="document.getElementById('secondaryMediaInput').click()">🖼️ PIP/Split मीडिया</button>
+              <button class="btn btn-red" id="btnDeletePrimaryMedia">🗑️ मुख्य मीडिया हटाएँ</button>
+            </div>
+            <div class="row-2">
+              <button class="btn" onclick="document.getElementById('secondaryMediaInput').click()">🎬 वीडियो में वीडियो (PIP)</button>
+              <button class="btn btn-red" id="btnDeleteSecondaryMedia2" onclick="document.getElementById('btnDeleteSecondaryMedia').click()">🗑️ PIP हटाएँ</button>
+            </div>
+            <div class="row-2">
+              <button class="btn btn-cyan" onclick="document.getElementById('photoOverlayInput').click()">🖼️ फ़ोटो लेयर जोड़ें</button>
+              <button class="btn btn-red" onclick="document.getElementById('btnDeletePhotoOverlay').click()">🗑️ फ़ोटो हटाएँ</button>
+            </div>
+            <div class="row-2">
+              <button class="btn btn-cyan" onclick="document.getElementById('voiceAudioInput').click()">🎙️ वॉइस ऑडियो जोड़ें</button>
+              <button class="btn btn-red" onclick="document.getElementById('btnDeleteVoiceLayer').click()">🗑️ वॉइस हटाएँ</button>
             </div>
             <div class="row-2">
               <button class="btn" onclick="document.getElementById('btnWebcam').click()">📷 लाइव वेबकैम</button>
@@ -1195,6 +1302,9 @@
 
   <video id="sourceVideo" playsinline loop muted style="display:none;"></video>
   <video id="secondaryVideo" playsinline loop muted style="display:none;"></video>
+  <audio id="voiceLayerAudio" loop style="display:none;"></audio>
+  <input type="file" id="photoOverlayInput" accept="image/*" hidden />
+  <input type="file" id="voiceAudioInput" accept="audio/*" hidden />
 
   <script>
     const canvas = document.getElementById('studioCanvas');
@@ -1203,12 +1313,17 @@
     const chromaCtx = chromaCanvas.getContext('2d', { willReadFrequently: true });
     const videoEl = document.getElementById('sourceVideo');
     const secVideoEl = document.getElementById('secondaryVideo');
+    const voiceAudioEl = document.getElementById('voiceLayerAudio');
     let sourceImg = null;
     let secondaryImg = null;
+    let photoOverlayImg = null;
     let customLogoImg = null;
     let webcamStream = null;
     let micStream = null;
     let micSourceNode = null;
+    let voiceRecStream = null;
+    let voiceLayerRecorder = null;
+    let voiceLayerChunks = [];
     let isPlaying = true;
     let isFrozen = false;
     let isReversed = false;
@@ -1230,6 +1345,13 @@
     let currentDrawPts = [];
     let keyframes = [];
 
+    // Multi-Breaking News Queue State
+    let breakingQueue = [];
+    let breakingActiveIndex = 0;
+    let breakingRotationMs = 0;
+    let lastBreakingTransitionAt = -9999;
+    let lastBreakingSeenIndex = -1;
+
     const state = {
       aspect: '16:9',
       activeStickers: new Set(['LIVE']),
@@ -1240,7 +1362,8 @@
         ticker: { x: 0, y: 0 },
         meta: { x: 0, y: 0 },
         reporter: { x: 0, y: 0 },
-        stickers: { x: 0, y: 0 }
+        stickers: { x: 0, y: 0 },
+        photoLayer: { x: 0, y: 0 }
       },
       hitBoxes: {}
     };
@@ -1290,16 +1413,23 @@
       'exportRes','exportFps','speedCurve','filterPreset','activeVfx','animFilter','saturation','vnWarmth',
       'vnVignette','vnSharpen','virtualTheme','vnBgStyle','borderWidth','vnBorderColor','motionFx','vnMask',
       'vnOpacity','cropPreset','cropZoom','cropPanX','cropPanY','cropLeft','cropRight','cropTop','cropBottom',
-      'vnSubtitle','vnSubtitleStyle','voiceEffect','voicePitch','audioVolumeBoost','trimStart','trimEnd'
+      'vnSubtitle','vnSubtitleStyle','voiceEffect','voicePitch','audioVolumeBoost','trimStart','trimEnd',
+      'secMediaVol','photoOverlayScale','photoOverlayOpacity','voiceLayerVol',
+      'breakingEffectStyle','multiBreakingIntervalSec'
     ];
     const SNAP_CHECKS = [
       'showTeleprompter','showLogo','showLive','showHeadline','showTicker','showLocation','showMeta','showReporter',
-      'showStickers','chromaEnabled','panZoom','panZoomLock','beatMarkers','audioAutoDucking','muteVideo','audioFadeIn','audioFadeOut'
+      'showStickers','chromaEnabled','panZoom','panZoomLock','beatMarkers','audioAutoDucking','muteVideo','audioFadeIn','audioFadeOut',
+      'multiBreakingEnabled','breakingSirenToggle'
     ];
     let undoStack = [];
     let redoStack = [];
     function captureProjectSnapshot() {
-      const snap = { fields: {}, checks: {}, aspect: state.aspect, rot: rotationDeg, mirrorH, flipV, isFrozen, isReversed, splitPct, stickers: Array.from(state.activeStickers), offsets: JSON.parse(JSON.stringify(state.offsets)) };
+      const snap = {
+        fields: {}, checks: {}, aspect: state.aspect, rot: rotationDeg, mirrorH, flipV, isFrozen, isReversed, splitPct,
+        stickers: Array.from(state.activeStickers), offsets: JSON.parse(JSON.stringify(state.offsets)),
+        breakingQueue: JSON.parse(JSON.stringify(breakingQueue)), breakingActiveIndex
+      };
       SNAP_FIELDS.forEach(id => { const el = document.getElementById(id); if (el) snap.fields[id] = el.value; });
       SNAP_CHECKS.forEach(id => { const el = document.getElementById(id); if (el) snap.checks[id] = el.checked; });
       return snap;
@@ -1325,6 +1455,9 @@
       if (splitPct !== null) document.getElementById('splitPin').style.left = splitPct + '%';
       if (snap.offsets) state.offsets = JSON.parse(JSON.stringify(snap.offsets));
       if (snap.stickers) { state.activeStickers = new Set(snap.stickers); renderStickerChips(); }
+      if (Array.isArray(snap.breakingQueue)) breakingQueue = JSON.parse(JSON.stringify(snap.breakingQueue));
+      if (typeof snap.breakingActiveIndex === 'number') breakingActiveIndex = snap.breakingActiveIndex;
+      if (typeof renderBreakingQueueUI === 'function') renderBreakingQueueUI();
       if (snap.aspect) setAspectRatio(snap.aspect);
       applyWebAudioVoiceChain();
       renderBeatMarkers();
@@ -1519,11 +1652,95 @@
       } else {
         secondaryImg = null;
         secVideoEl.src = url;
-        secVideoEl.muted = true;
+        const secVol = (parseInt(document.getElementById('secMediaVol').value, 10) || 80) / 100;
+        secVideoEl.muted = secVol <= 0.01;
+        secVideoEl.volume = Math.min(1.0, secVol);
         secVideoEl.play().catch(() => {});
         if (document.getElementById('layoutMode').value === 'FULLSCREEN') document.getElementById('layoutMode').value = 'PIP_CORNER';
         showToast('🎬 दूसरी वीडियो (PIP/Split) लोड हो गई!');
       }
+      e.target.value = '';
+    });
+
+    document.getElementById('btnDeleteSecondaryMedia').addEventListener('click', () => {
+      secVideoEl.pause();
+      secVideoEl.removeAttribute('src');
+      secondaryImg = null;
+      document.getElementById('layoutMode').value = 'FULLSCREEN';
+      showToast('🗑️ दूसरी वीडियो / PIP लेयर हटाई गई');
+    });
+
+    document.getElementById('photoOverlayInput').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        photoOverlayImg = img;
+        state.offsets.photoLayer = { x: 0, y: 0 };
+        showToast('🖼️ वीडियो में फ़ोटो लेयर जुड़ गई! माउस से खिसकाएँ');
+      };
+      img.src = URL.createObjectURL(file);
+      e.target.value = '';
+    });
+
+    document.getElementById('btnDeletePhotoOverlay').addEventListener('click', () => {
+      photoOverlayImg = null;
+      state.offsets.photoLayer = { x: 0, y: 0 };
+      delete state.hitBoxes.photoLayer;
+      showToast('🗑️ फ़ोटो लेयर हटाई गई');
+    });
+
+    document.getElementById('voiceAudioInput').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      voiceAudioEl.src = url;
+      applyWebAudioVoiceChain();
+      if (isPlaying && !isFrozen) voiceAudioEl.play().catch(() => {});
+      document.getElementById('voiceLayerStatus').textContent = '🎵 वॉइस लेयर सक्रिय: ' + file.name;
+      showToast('🎙️ वॉइस लेयर जुड़ गई: ' + file.name);
+      e.target.value = '';
+    });
+
+    document.getElementById('btnRecordVoiceLayer').addEventListener('click', async () => {
+      const btn = document.getElementById('btnRecordVoiceLayer');
+      if (voiceLayerRecorder && voiceLayerRecorder.state === 'recording') {
+        voiceLayerRecorder.stop();
+        return;
+      }
+      try {
+        voiceRecStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        voiceLayerChunks = [];
+        voiceLayerRecorder = new MediaRecorder(voiceRecStream);
+        voiceLayerRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) voiceLayerChunks.push(ev.data); };
+        voiceLayerRecorder.onstop = () => {
+          voiceRecStream.getTracks().forEach(t => t.stop());
+          voiceRecStream = null;
+          const blob = new Blob(voiceLayerChunks, { type: voiceLayerRecorder.mimeType || 'audio/webm' });
+          voiceAudioEl.src = URL.createObjectURL(blob);
+          applyWebAudioVoiceChain();
+          if (isPlaying && !isFrozen) voiceAudioEl.play().catch(() => {});
+          btn.textContent = '🎙️ रिकॉर्ड';
+          btn.classList.remove('recording');
+          document.getElementById('voiceLayerStatus').textContent = '🎙️ रिकॉर्डेड वॉइस लेयर सक्रिय!';
+          showToast('🎙️ रिकॉर्ड की गई वॉइस लेयर वीडियो में जुड़ गई!');
+        };
+        voiceLayerRecorder.start();
+        btn.textContent = '⏹️ रोकें';
+        btn.classList.add('recording');
+        document.getElementById('voiceLayerStatus').textContent = '🔴 माइक से वॉइस रिकॉर्ड हो रही है...';
+        showToast('🎙️ वॉइस लेयर रिकॉर्डिंग शुरू!');
+      } catch (err) {
+        showToast('माइक अनुमति नहीं मिली: ' + err.message);
+      }
+    });
+
+    document.getElementById('btnDeleteVoiceLayer').addEventListener('click', () => {
+      if (voiceLayerRecorder && voiceLayerRecorder.state === 'recording') voiceLayerRecorder.stop();
+      voiceAudioEl.pause();
+      voiceAudioEl.removeAttribute('src');
+      document.getElementById('voiceLayerStatus').textContent = 'कोई अतिरिक्त वॉइस लेयर नहीं जुड़ी है';
+      showToast('🗑️ वॉइस लेयर हटाई गई');
     });
 
     document.getElementById('logoInput').addEventListener('change', (e) => {
@@ -1542,6 +1759,10 @@
       stopWebcam();
       videoEl.pause(); videoEl.removeAttribute('src'); sourceImg = null;
       showToast('🌐 वर्चुअल न्यूज़ स्टूडियो बैकग्राउंड सक्रिय!');
+    });
+    document.getElementById('btnDeletePrimaryMedia').addEventListener('click', () => {
+      document.getElementById('btnClearMedia').click();
+      showToast('🗑️ मुख्य वीडियो / फ़ोटो हटाई गई');
     });
 
     function stopWebcam() {
@@ -1577,6 +1798,14 @@
       if (videoEl.src || videoEl.srcObject) {
         if (isPlaying) { applyWebAudioVoiceChain(); videoEl.play().catch(() => {}); }
         else videoEl.pause();
+      }
+      if (secVideoEl.src) {
+        if (isPlaying) secVideoEl.play().catch(() => {});
+        else secVideoEl.pause();
+      }
+      if (voiceAudioEl.src) {
+        if (isPlaying) { applyWebAudioVoiceChain(); voiceAudioEl.play().catch(() => {}); }
+        else voiceAudioEl.pause();
       }
     });
 
@@ -1704,6 +1933,10 @@
     syncSlider('cropTop', 'cropTopLbl', '%', 100, 0);
     syncSlider('cropBottom', 'cropBottomLbl', '%', 100, 0);
     syncSlider('voicePitch', 'voicePitchLbl', 'x', 1, 2);
+    syncSlider('secMediaVol', 'secVolLbl', '%');
+    syncSlider('photoOverlayScale', 'photoOverlayScaleLbl', '%', 100, 0);
+    syncSlider('photoOverlayOpacity', 'photoOverlayOpacityLbl', '%', 100, 0);
+    syncSlider('voiceLayerVol', 'voiceLayerVolLbl', '%');
 
     document.getElementById('panZoomLock').addEventListener('change', (e) => {
       if (e.target.checked) {
@@ -1851,13 +2084,27 @@
         c.classList.toggle('active', c.dataset.voice === cur);
       });
     }
+    if ('speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.getVoices();
+        window.speechSynthesis.onvoiceschanged = () => { window.speechSynthesis.getVoices(); };
+      } catch (_) {}
+    }
+    if (videoEl) {
+      videoEl.addEventListener('play', () => { applyWebAudioVoiceChain(); });
+      videoEl.addEventListener('loadeddata', () => { applyWebAudioVoiceChain(); });
+    }
     document.querySelectorAll('#chatGptVoiceChips .chip').forEach(c => {
       c.addEventListener('click', () => {
         pushUndo();
         const v = c.dataset.voice;
         document.getElementById('voiceEffect').value = v;
         document.getElementById('voiceEffect').dispatchEvent(new Event('change'));
-        document.getElementById('btnTestVoice').click();
+        if (v === 'NORMAL') {
+          if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+        } else {
+          speakWithChatGptVoice(document.getElementById('aiTtsInput').value);
+        }
       });
     });
     document.getElementById('voiceEffect').addEventListener('change', (e) => {
@@ -1866,11 +2113,16 @@
       document.getElementById('voicePitchLbl').textContent = p.toFixed(2) + 'x';
       syncChatGptChips();
       applyWebAudioVoiceChain();
-      showToast('🎙️ वॉइस इफ़ेक्ट लागू: ' + e.target.value);
+      showToast('🎙️ वॉइस इफ़ेक्ट चालू: ' + e.target.value);
     });
+    document.getElementById('voicePitch').addEventListener('input', applyWebAudioVoiceChain);
 
     let pcAudioCtx = null;
     let pcMediaSrc = null;
+    let pcSecVideoSrc = null;
+    let pcSecVideoGain = null;
+    let pcVoiceLayerSrc = null;
+    let pcVoiceLayerGain = null;
     let pcFilterNode = null;
     let pcWarmthNode = null;
     let pcBoostGain = null;
@@ -1917,6 +2169,28 @@
           pcDelayGain.connect(pcAudioCtx.destination);
           pcDelayGain.connect(pcExportDest);
         }
+        if (!pcSecVideoSrc && secVideoEl && pcExportDest) {
+          pcSecVideoSrc = pcAudioCtx.createMediaElementSource(secVideoEl);
+          pcSecVideoGain = pcAudioCtx.createGain();
+          pcSecVideoSrc.connect(pcSecVideoGain);
+          pcSecVideoGain.connect(pcAudioCtx.destination);
+          pcSecVideoGain.connect(pcExportDest);
+        }
+        if (pcSecVideoGain) {
+          const secVol = (parseInt(document.getElementById('secMediaVol').value, 10) || 80) / 100;
+          secVideoEl.muted = false;
+          pcSecVideoGain.gain.value = secVideoEl.src ? Math.min(1.5, secVol) : 0;
+        }
+        if (!pcVoiceLayerSrc && voiceAudioEl && pcFilterNode) {
+          pcVoiceLayerSrc = pcAudioCtx.createMediaElementSource(voiceAudioEl);
+          pcVoiceLayerGain = pcAudioCtx.createGain();
+          pcVoiceLayerSrc.connect(pcVoiceLayerGain);
+          pcVoiceLayerGain.connect(pcFilterNode);
+        }
+        if (pcVoiceLayerGain) {
+          const vVol = (parseInt(document.getElementById('voiceLayerVol').value, 10) || 100) / 100;
+          pcVoiceLayerGain.gain.value = voiceAudioEl.src ? Math.min(1.5, vVol) : 0;
+        }
         if (pcFilterNode && pcWarmthNode && pcBoostGain && pcDelayNode && pcDelayGain && pcRobotLfoDepth) {
           const eff = document.getElementById('voiceEffect').value;
           const boost = (parseInt(document.getElementById('audioVolumeBoost').value, 10) || 100) / 100;
@@ -1948,6 +2222,8 @@
       } catch (_) {}
     }
     document.getElementById('audioVolumeBoost').addEventListener('input', applyWebAudioVoiceChain);
+    document.getElementById('voiceLayerVol').addEventListener('input', applyWebAudioVoiceChain);
+    document.getElementById('secMediaVol').addEventListener('input', applyWebAudioVoiceChain);
     document.getElementById('muteVideo').addEventListener('change', () => {
       videoEl.muted = document.getElementById('muteVideo').checked;
       applyWebAudioVoiceChain();
@@ -2056,7 +2332,13 @@
     document.getElementById('btnFlip').addEventListener('click', () => { pushUndo(); flipV = !flipV; });
     document.getElementById('btnFreeze').addEventListener('click', () => {
       isFrozen = !isFrozen;
-      if (isFrozen) videoEl.pause(); else if (isPlaying) videoEl.play().catch(() => {});
+      if (isFrozen) {
+        videoEl.pause(); secVideoEl.pause(); voiceAudioEl.pause();
+      } else if (isPlaying) {
+        if (videoEl.src || videoEl.srcObject) videoEl.play().catch(() => {});
+        if (secVideoEl.src) secVideoEl.play().catch(() => {});
+        if (voiceAudioEl.src) voiceAudioEl.play().catch(() => {});
+      }
       showToast(isFrozen ? '❄️ फ़्रेम फ्रीज़ किया गया' : '▶️ फ्रीज़ हटाया गया');
     });
     document.getElementById('btnReverse').addEventListener('click', () => {
@@ -2228,42 +2510,71 @@
       return hh > 0 ? `${String(hh).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`;
     }
 
+    let exportFrameTicker = null;
     // Export Edited Video to PC Downloads using MediaRecorder (up to 2 hours)
     function startVideoExport() {
       if (mediaRecorder && mediaRecorder.state === 'recording') return;
       playBreakingStinger();
+      if (!isPlaying || isFrozen) {
+        isPlaying = true;
+        isFrozen = false;
+        if (videoEl.src || videoEl.srcObject) videoEl.play().catch(() => {});
+        if (secVideoEl.src) secVideoEl.play().catch(() => {});
+        if (voiceAudioEl.src) voiceAudioEl.play().catch(() => {});
+      }
       const fps = parseInt(document.getElementById('exportFps').value, 10) || 30;
       const res = document.getElementById('exportRes').value;
-      const bitrate = res === '1080p' ? 5000000 : res === '480p' ? 1500000 : 2800000;
+      const bitrate = res === '1080p' ? 5500000 : res === '480p' ? 2000000 : 3500000;
       const stream = canvas.captureStream(fps);
       if (webcamStream) {
         webcamStream.getAudioTracks().forEach(t => stream.addTrack(t));
-      } else if (micStream) {
-        if (pcExportDest && pcExportDest.stream) pcExportDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
-      } else if (videoEl && videoEl.src && !document.getElementById('muteVideo').checked) {
+      } else if (micStream || voiceAudioEl.src || secVideoEl.src || (videoEl && videoEl.src && !document.getElementById('muteVideo').checked)) {
         applyWebAudioVoiceChain();
         if (pcAudioCtx && pcAudioCtx.state === 'suspended') pcAudioCtx.resume().catch(() => {});
         if (pcExportDest && pcExportDest.stream) pcExportDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
       }
+      const preferredMimes = [
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4;codecs=avc1',
+        'video/webm;codecs=h264,opus',
+        'video/webm;codecs=h264',
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp8',
+        'video/webm;codecs=vp9,opus',
+        'video/webm'
+      ];
+      const chosenMime = preferredMimes.find(m => {
+        try { return MediaRecorder.isTypeSupported(m); } catch (_) { return false; }
+      }) || '';
       try {
-        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
-        mediaRecorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate });
+        mediaRecorder = chosenMime
+          ? new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: bitrate })
+          : new MediaRecorder(stream, { videoBitsPerSecond: bitrate });
       } catch (_) {
         mediaRecorder = new MediaRecorder(stream);
       }
+      const ext = (chosenMime && chosenMime.includes('mp4')) ? 'mp4' : 'webm';
       recordedChunks = [];
       mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recordedChunks.push(e.data); };
       mediaRecorder.onstop = () => {
-        const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || 'video/webm' });
+        clearInterval(exportFrameTicker);
+        const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || chosenMime || 'video/webm' });
         recordedChunks = [];
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        a.download = `HK_NEWS_${res}_Edited_${Date.now()}.webm`;
+        a.download = `HK_NEWS_${res}_Edited_${Date.now()}.${ext}`;
         a.href = url;
         a.click();
         showToast('🎉 एडिटेड वीडियो सीधे PC के Downloads फ़ोल्डर में सेव हो गई!');
       };
-      mediaRecorder.start(1000);
+      mediaRecorder.start(250);
+      clearInterval(exportFrameTicker);
+      exportFrameTicker = setInterval(() => {
+        const now = performance.now();
+        if (mediaRecorder && mediaRecorder.state === 'recording' && (now - lastTime) > (1000 / Math.max(15, fps)) * 1.4) {
+          renderLoop(now, true);
+        }
+      }, Math.max(16, Math.floor(1000 / Math.max(15, fps))));
       recSec = 0;
       document.getElementById('recTimer').textContent = '00:00';
       document.getElementById('btnExportVideo').style.display = 'none';
@@ -2278,10 +2589,11 @@
           showToast('⏱️ अधिकतम 2 घंटे (02:00:00) की वीडियो एक्सपोर्ट पूरी हुई!');
         }
       }, 1000);
-      showToast(`🎬 ${res} (${fps} FPS) वीडियो एक्सपोर्ट शुरू — रोकने के लिए लाल बटन दबाएँ`);
+      showToast(`🎬 ${res} (${fps} FPS) स्मूथ एक्सपोर्ट शुरू — रोकने के लिए लाल बटन दबाएँ`);
     }
 
     function stopVideoExport() {
+      clearInterval(exportFrameTicker);
       if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
       clearInterval(recInterval);
       document.getElementById('btnStopExport').style.display = 'none';
@@ -2328,6 +2640,7 @@
       else if (p === 'SAFFRON') extra += ' sepia(35%) saturate(150%)';
       else if (p === 'DRAMATIC') s = Math.round(s * 0.45);
       else if (p === 'FRESH_DAY') extra += ' brightness(108%) saturate(118%)';
+      if (b === 100 && c === 100 && s === 100 && !extra) return 'none';
       return `brightness(${b}%) contrast(${c}%) saturate(${s}%)${extra}`;
     }
 
@@ -2389,8 +2702,191 @@
       ctx.restore();
     }
 
-    function renderLoop(now) {
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
+    // Multiple Breaking News Queue Manager + Effect Helpers
+    function seedBreakingQueueIfEmpty() {
+      if (breakingQueue.length === 0) {
+        breakingQueue.push({
+          id: 'brk_' + Date.now(),
+          category: (document.getElementById('category').value || 'ब्रेकिंग न्यूज़').trim(),
+          headline: (document.getElementById('headline').value || 'ताज़ा ख़बर लाइव').trim(),
+          subHeadline: (document.getElementById('subHeadline').value || '').trim(),
+          tickerText: (document.getElementById('tickerText').value || '').trim()
+        });
+        breakingActiveIndex = 0;
+      }
+    }
+
+    function renderBreakingQueueUI() {
+      const listEl = document.getElementById('breakingQueueList');
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      if (breakingQueue.length === 0) {
+        listEl.innerHTML = '<div style="font-size:10px;color:#94a3b8;padding:4px 0;">अभी क्यू में कोई अतिरिक्त ब्रेकिंग न्यूज़ नहीं है। ऊपर नई ब्रेकिंग जोड़ें।</div>';
+        return;
+      }
+      breakingQueue.forEach((item, idx) => {
+        const isActive = idx === breakingActiveIndex;
+        const row = document.createElement('div');
+        row.className = 'tpl-item';
+        row.style.borderColor = isActive ? '#ffd54f' : '#26344f';
+        row.style.background = isActive ? 'rgba(183,28,28,0.32)' : '#10192b';
+        row.innerHTML = `
+          <div style="min-width:0;flex:1;cursor:pointer;" data-act="${idx}">
+            <div style="font-size:10px;color:${isActive ? '#ffd54f' : '#ffb300'};font-weight:800;">
+              ${isActive ? '🔴 LIVE ' : ''}#${idx + 1} • ${item.category || 'ब्रेकिंग न्यूज़'}
+            </div>
+            <div style="font-size:11px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${item.headline}
+            </div>
+          </div>
+          <div style="display:flex;gap:3px;flex-shrink:0;">
+            <button class="chip" style="padding:3px 6px;font-size:10px;" data-up="${idx}" ${idx === 0 ? 'disabled' : ''}>▲</button>
+            <button class="chip" style="padding:3px 6px;font-size:10px;" data-dn="${idx}" ${idx === breakingQueue.length - 1 ? 'disabled' : ''}>▼</button>
+            <button class="chip" style="padding:3px 6px;font-size:10px;background:#b71c1c;color:#fff;" data-del="${idx}">🗑️</button>
+          </div>`;
+        row.querySelector('[data-act]').addEventListener('click', () => selectBreakingQueueIdx(idx));
+        const upBtn = row.querySelector('[data-up]');
+        if (upBtn) upBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (idx <= 0) return;
+          pushUndo();
+          [breakingQueue[idx - 1], breakingQueue[idx]] = [breakingQueue[idx], breakingQueue[idx - 1]];
+          if (breakingActiveIndex === idx) breakingActiveIndex = idx - 1;
+          else if (breakingActiveIndex === idx - 1) breakingActiveIndex = idx;
+          renderBreakingQueueUI();
+        });
+        const dnBtn = row.querySelector('[data-dn]');
+        if (dnBtn) dnBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (idx >= breakingQueue.length - 1) return;
+          pushUndo();
+          [breakingQueue[idx + 1], breakingQueue[idx]] = [breakingQueue[idx], breakingQueue[idx + 1]];
+          if (breakingActiveIndex === idx) breakingActiveIndex = idx + 1;
+          else if (breakingActiveIndex === idx + 1) breakingActiveIndex = idx;
+          renderBreakingQueueUI();
+        });
+        row.querySelector('[data-del]').addEventListener('click', (e) => {
+          e.stopPropagation();
+          pushUndo();
+          breakingQueue.splice(idx, 1);
+          if (breakingActiveIndex >= breakingQueue.length) breakingActiveIndex = Math.max(0, breakingQueue.length - 1);
+          renderBreakingQueueUI();
+          showToast('🗑️ ब्रेकिंग न्यूज़ क्यू से हटाई गई');
+        });
+        listEl.appendChild(row);
+      });
+    }
+
+    function selectBreakingQueueIdx(idx) {
+      if (!breakingQueue.length) return;
+      breakingActiveIndex = ((idx % breakingQueue.length) + breakingQueue.length) % breakingQueue.length;
+      const intervalMs = (parseInt(document.getElementById('multiBreakingIntervalSec').value, 10) || 5) * 1000;
+      breakingRotationMs = breakingActiveIndex * intervalMs;
+      lastBreakingTransitionAt = performance.now();
+      lastBreakingSeenIndex = breakingActiveIndex;
+      if (document.getElementById('breakingSirenToggle').checked) playAlertSiren();
+      renderBreakingQueueUI();
+    }
+
+    document.getElementById('multiBreakingEnabled').addEventListener('change', (e) => {
+      pushUndo();
+      if (e.target.checked) seedBreakingQueueIfEmpty();
+      breakingRotationMs = breakingActiveIndex * (parseInt(document.getElementById('multiBreakingIntervalSec').value, 10) || 5) * 1000;
+      lastBreakingTransitionAt = performance.now();
+      renderBreakingQueueUI();
+      showToast(e.target.checked ? '🚨 एक से अधिक ब्रेकिंग न्यूज़ चालू' : '⏸️ मल्टी-ब्रेकिंग बंद');
+    });
+
+    document.getElementById('btnAddBreakingItem').addEventListener('click', () => {
+      const h = document.getElementById('breakingAddHeadline').value.trim();
+      if (!h) { showToast('कृपया नई ब्रेकिंग हेडलाइन लिखें'); return; }
+      pushUndo();
+      seedBreakingQueueIfEmpty();
+      const cat = document.getElementById('breakingAddCat').value.trim() || document.getElementById('category').value.trim() || 'ब्रेकिंग न्यूज़';
+      const sub = document.getElementById('breakingAddSub').value.trim();
+      const tkr = document.getElementById('breakingAddTicker').value.trim() || h;
+      breakingQueue.push({ id: 'brk_' + Date.now() + '_' + breakingQueue.length, category: cat, headline: h, subHeadline: sub, tickerText: tkr });
+      document.getElementById('multiBreakingEnabled').checked = true;
+      breakingActiveIndex = breakingQueue.length - 1;
+      breakingRotationMs = breakingActiveIndex * (parseInt(document.getElementById('multiBreakingIntervalSec').value, 10) || 5) * 1000;
+      lastBreakingTransitionAt = performance.now();
+      document.getElementById('breakingAddHeadline').value = '';
+      document.getElementById('breakingAddSub').value = '';
+      document.getElementById('breakingAddTicker').value = '';
+      renderBreakingQueueUI();
+      showToast(`🚨 ब्रेकिंग #${breakingQueue.length} जोड़ी गई!`);
+    });
+
+    document.getElementById('btnAddCurrentToBreaking').addEventListener('click', () => {
+      const h = document.getElementById('headline').value.trim();
+      if (!h) { showToast('मुख्य हेडलाइन खाली है'); return; }
+      pushUndo();
+      breakingQueue.push({
+        id: 'brk_' + Date.now() + '_' + breakingQueue.length,
+        category: document.getElementById('category').value.trim() || 'ब्रेकिंग न्यूज़',
+        headline: h,
+        subHeadline: document.getElementById('subHeadline').value.trim(),
+        tickerText: document.getElementById('tickerText').value.trim() || h
+      });
+      document.getElementById('multiBreakingEnabled').checked = true;
+      breakingActiveIndex = breakingQueue.length - 1;
+      breakingRotationMs = breakingActiveIndex * (parseInt(document.getElementById('multiBreakingIntervalSec').value, 10) || 5) * 1000;
+      lastBreakingTransitionAt = performance.now();
+      renderBreakingQueueUI();
+      showToast(`📋 वर्तमान ख़बर क्यू #${breakingQueue.length} में जोड़ी गई`);
+    });
+
+    document.getElementById('btnPrevBreaking').addEventListener('click', () => {
+      seedBreakingQueueIfEmpty();
+      selectBreakingQueueIdx(breakingActiveIndex - 1);
+    });
+    document.getElementById('btnNextBreaking').addEventListener('click', () => {
+      seedBreakingQueueIfEmpty();
+      selectBreakingQueueIdx(breakingActiveIndex + 1);
+    });
+    renderBreakingQueueUI();
+
+    function resolveBreakingFrameState(now) {
+      const enabled = document.getElementById('multiBreakingEnabled').checked;
+      const fallbackItem = {
+        category: document.getElementById('category').value || 'ब्रेकिंग न्यूज़',
+        headline: document.getElementById('headline').value || '',
+        subHeadline: document.getElementById('subHeadline').value || '',
+        tickerText: document.getElementById('tickerText').value || ''
+      };
+      if (!enabled || breakingQueue.length === 0) {
+        return { item: fallbackItem, activeIndex: 0, totalCount: 1, transitionProgress: 1, isInTransition: false, sirenPhaseA: false };
+      }
+      const intervalMs = Math.max(2000, (parseInt(document.getElementById('multiBreakingIntervalSec').value, 10) || 5) * 1000);
+      let idx = breakingActiveIndex % breakingQueue.length;
+      let slotElapsed = now - lastBreakingTransitionAt;
+      if (isPlaying && !isFrozen && breakingQueue.length > 1) {
+        idx = Math.floor(breakingRotationMs / intervalMs) % breakingQueue.length;
+        slotElapsed = breakingRotationMs % intervalMs;
+        if (idx !== lastBreakingSeenIndex) {
+          if (lastBreakingSeenIndex !== -1 && document.getElementById('breakingSirenToggle').checked && pcAudioCtx) {
+            playAlertSiren();
+          }
+          lastBreakingSeenIndex = idx;
+          breakingActiveIndex = idx;
+          lastBreakingTransitionAt = now;
+          renderBreakingQueueUI();
+        }
+      }
+      const tMs = Math.max(0, Math.min(750, slotElapsed));
+      const isInTransition = slotElapsed >= 0 && slotElapsed < 750;
+      return {
+        item: breakingQueue[idx] || fallbackItem,
+        activeIndex: idx,
+        totalCount: breakingQueue.length,
+        transitionProgress: isInTransition ? (tMs / 750) : 1,
+        isInTransition,
+        sirenPhaseA: Math.floor(now / 180) % 2 === 0
+      };
+    }
+
+    function renderLoop(now, fromFallback = false) {
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       const W = canvas.width;
       const H = canvas.height;
@@ -2434,6 +2930,9 @@
         }
         normProgress = Math.max(0, Math.min(1, virtualClockSec / Math.max(1, targetDurationSec)));
         document.getElementById('timeDisplay').textContent = `${formatClockSec(virtualClockSec)} / ${formatClockSec(targetDurationSec)}`;
+      }
+      if (isPlaying && !isFrozen && document.getElementById('multiBreakingEnabled').checked && breakingQueue.length > 1) {
+        breakingRotationMs += dt * 1000;
       }
       document.getElementById('playheadLine').style.left = (normProgress * 100).toFixed(1) + '%';
       document.getElementById('timelineSeek').value = Math.round(normProgress * 1000);
@@ -2582,6 +3081,24 @@
           ctx.beginPath(); ctx.roundRect(px + 2, py + 2, pw - 4, ph - 4, 8); ctx.clip();
           ctx.drawImage(secMedia, px, py, pw, ph);
         }
+        ctx.restore();
+      }
+
+      // Independent Draggable Photo-on-Video Overlay Layer
+      if (photoOverlayImg) {
+        ctx.save();
+        const ps = parseFloat(document.getElementById('photoOverlayScale').value) || 1.0;
+        const po = parseFloat(document.getElementById('photoOverlayOpacity').value) || 1.0;
+        ctx.globalAlpha = Math.max(0.2, Math.min(1.0, po));
+        const pow = Math.round(W * 0.20 * ps);
+        const poh = Math.round(pow * (photoOverlayImg.naturalHeight / Math.max(1, photoOverlayImg.naturalWidth)));
+        const px = 24 + state.offsets.photoLayer.x;
+        const py = Math.round(H * 0.48) + state.offsets.photoLayer.y;
+        const pBox = { x: px, y: py, w: pow, h: poh };
+        state.hitBoxes.photoLayer = pBox;
+        drawRoundedRect(px, py, pow, poh, 10, '#000', '#ffd54f', 3);
+        ctx.beginPath(); ctx.roundRect(px + 2, py + 2, pow - 4, poh - 4, 8); ctx.clip();
+        ctx.drawImage(photoOverlayImg, px, py, pow, poh);
         ctx.restore();
       }
 
@@ -2769,32 +3286,75 @@
         });
       }
 
+      const brkState = resolveBreakingFrameState(now);
+      const brkItem = brkState.item;
+      const brkEff = document.getElementById('breakingEffectStyle').value;
+
       if (document.getElementById('showHeadline').checked) {
         const hs = parseFloat(document.getElementById('headlineScale').value) || 1.0;
         const hp = document.getElementById('headlinePos').value;
         const hAnim = document.getElementById('headlineAnim').value;
-        const hScale = (hAnim === 'PULSE_GLOW' || hAnim === 'ZOOM_POP') ? 1 + Math.sin(now * 0.006) * 0.02 : 1;
+        let hScale = (hAnim === 'PULSE_GLOW' || hAnim === 'ZOOM_POP') ? 1 + Math.sin(now * 0.006) * 0.02 : 1;
+        let brkShiftX = 0;
+        let brkScaleY = 1;
+        let brkFlashAlpha = 0;
+
+        if (brkState.isInTransition || brkEff === 'SIREN_PULSE') {
+          const tp = brkState.transitionProgress;
+          if (brkEff === 'SLIDE_FLASH') {
+            brkShiftX = (1 - tp) * (W * 0.18);
+            brkFlashAlpha = (1 - tp) * 0.35;
+          } else if (brkEff === 'STAMP_SLAM') {
+            hScale *= (1 + (1 - tp) * 0.20);
+          } else if (brkEff === 'FLIP_TICKER') {
+            brkScaleY = Math.max(0.08, Math.abs(Math.cos((1 - tp) * Math.PI * 0.5)));
+          } else if (brkEff === 'ZOOM_BURST_ALERT') {
+            hScale *= (0.82 + tp * 0.18);
+            brkFlashAlpha = (1 - tp) * 0.28;
+          }
+        }
+
         const boxH = 110 * hs;
         const baseHy = hp === 'TOP' ? 116 : hp === 'CENTER' ? (H - boxH) / 2 : H - boxH - 72;
-        const hBox = { x: 24 + state.offsets.headline.x, y: baseHy + state.offsets.headline.y, w: W - 48, h: boxH };
+        const hBox = { x: 24 + state.offsets.headline.x + brkShiftX, y: baseHy + state.offsets.headline.y, w: W - 48, h: boxH };
         state.hitBoxes.headline = hBox;
 
         ctx.save();
         ctx.translate(hBox.x + hBox.w / 2, hBox.y + hBox.h / 2);
-        ctx.scale(hScale, hScale);
+        ctx.scale(hScale, hScale * brkScaleY);
         ctx.translate(-(hBox.x + hBox.w / 2), -(hBox.y + hBox.h / 2));
-        const glowColor = (hAnim === 'NEON_FLASH' && Math.sin(now * 0.01) > 0) ? '#ef4444' : '#ffd54f';
-        drawRoundedRect(hBox.x, hBox.y, hBox.w, hBox.h, 10, 'rgba(12,18,34,0.94)', glowColor);
+        let glowColor = (hAnim === 'NEON_FLASH' && Math.sin(now * 0.01) > 0) ? '#ef4444' : '#ffd54f';
+        if (brkEff === 'SIREN_PULSE') {
+          glowColor = brkState.sirenPhaseA ? '#ff1744' : '#00e5ff';
+        }
+        drawRoundedRect(hBox.x, hBox.y, hBox.w, hBox.h, 10, 'rgba(12,18,34,0.94)', glowColor, brkEff === 'SIREN_PULSE' ? 3.5 : 2);
         drawRoundedRect(hBox.x + 12, hBox.y - 14, 180, 26, 6, '#c62828', '#ffd54f', 2);
         ctx.fillStyle = '#fff'; ctx.font = '900 13px sans-serif';
-        ctx.fillText(document.getElementById('category').value.slice(0, 22), hBox.x + 22, hBox.y + 3);
+        ctx.fillText((brkItem.category || 'ब्रेकिंग न्यूज़').slice(0, 22), hBox.x + 22, hBox.y + 3);
+
+        if (brkState.totalCount > 1) {
+          drawRoundedRect(hBox.x + hBox.w - 134, hBox.y - 14, 122, 24, 6, '#ffb300', '#7f1d1d', 1.5);
+          ctx.fillStyle = '#0f172a'; ctx.font = '900 11px sans-serif';
+          ctx.fillText(`ब्रेकिंग ${brkState.activeIndex + 1}/${brkState.totalCount}`, hBox.x + hBox.w - 122, hBox.y + 2);
+        }
+
         ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.round(24 * hs)}px sans-serif`;
-        ctx.fillText(document.getElementById('headline').value.slice(0, 58), hBox.x + 16, hBox.y + 44 * hs);
+        ctx.fillText((brkItem.headline || '').slice(0, 58), hBox.x + 16, hBox.y + 44 * hs);
         ctx.fillStyle = '#ffd54f'; ctx.font = `600 ${Math.round(16 * hs)}px sans-serif`;
-        ctx.fillText(document.getElementById('subHeadline').value.slice(0, 72), hBox.x + 16, hBox.y + 78 * hs);
+        ctx.fillText((brkItem.subHeadline || '').slice(0, 72), hBox.x + 16, hBox.y + 78 * hs);
         ctx.fillStyle = '#94a3b8'; ctx.font = 'bold 11px sans-serif';
         ctx.fillText(document.getElementById('helplineNumber').value, hBox.x + 16, hBox.y + hBox.h - 10);
 
+        if (brkFlashAlpha > 0.01) {
+          ctx.fillStyle = `rgba(255,255,255,${brkFlashAlpha.toFixed(2)})`;
+          ctx.fillRect(hBox.x, hBox.y, hBox.w, hBox.h);
+        }
+        if (brkEff === 'NEON_STRIP_WIPE' && brkState.isInTransition) {
+          const wx = hBox.x + brkState.transitionProgress * (hBox.w + 140) - 70;
+          const wg = ctx.createLinearGradient(wx, hBox.y, wx + 80, hBox.y);
+          wg.addColorStop(0, 'rgba(255,213,79,0)'); wg.addColorStop(0.5, 'rgba(0,229,255,0.55)'); wg.addColorStop(1, 'rgba(255,213,79,0)');
+          ctx.fillStyle = wg; ctx.fillRect(hBox.x, hBox.y, hBox.w, hBox.h);
+        }
         if (hAnim === 'SHINE_SWEEP' || hAnim === 'SLIDE_REVEAL') {
           const sx = hBox.x + ((now * 0.35) % (hBox.w + 180)) - 90;
           const sg = ctx.createLinearGradient(sx, hBox.y, sx + 90, hBox.y);
@@ -2862,11 +3422,12 @@
         const tBox = { x: state.offsets.ticker.x, y: baseTy + state.offsets.ticker.y, w: W, h: th };
         state.hitBoxes.ticker = tBox;
         const tAnim = document.getElementById('tickerAnim').value;
-        const tBg = (tAnim === 'FLASH_TAG' || tAnim === 'WAVE_GLOW') && Math.sin(now * 0.01) > 0 ? '#b71c1c' : '#7f1d1d';
+        const tBg = ((tAnim === 'FLASH_TAG' || tAnim === 'WAVE_GLOW') && Math.sin(now * 0.01) > 0) || (brkEff === 'SIREN_PULSE' && brkState.sirenPhaseA) ? '#b71c1c' : '#7f1d1d';
         ctx.fillStyle = tBg; ctx.fillRect(tBox.x, tBox.y, tBox.w, tBox.h);
         ctx.fillStyle = '#ffd54f'; ctx.fillRect(tBox.x, tBox.y, tBox.w, 3);
 
-        const text = document.getElementById('tickerText').value + '   ★   ' + document.getElementById('tickerText').value;
+        const activeTickerStr = (brkItem.tickerText && brkItem.tickerText.trim()) || (brkItem.headline && brkItem.headline.trim()) || document.getElementById('tickerText').value;
+        const text = activeTickerStr + '   ★   ' + activeTickerStr;
         ctx.font = `bold ${Math.round(20 * ts)}px sans-serif`;
         const tSpeed = parseFloat(document.getElementById('tickerSpeed').value) * 140;
         tickerX -= tSpeed * dt;
@@ -2879,7 +3440,10 @@
 
         ctx.fillStyle = '#ffd54f'; ctx.fillRect(tBox.x, tBox.y, 175, tBox.h);
         ctx.fillStyle = '#7f1d1d'; ctx.font = '900 17px sans-serif';
-        ctx.fillText((document.getElementById('tickerTagText').value || '⚡ ताज़ा अपडेट').slice(0, 15), tBox.x + 12, tBox.y + 33 * ts);
+        const tagLbl = brkState.totalCount > 1
+          ? `🚨 ${brkState.activeIndex + 1}/${brkState.totalCount} ताज़ा`
+          : (document.getElementById('tickerTagText').value || '⚡ ताज़ा अपडेट').slice(0, 15);
+        ctx.fillText(tagLbl, tBox.x + 12, tBox.y + 33 * ts);
       }
 
       // Render Completed + Active Handwriting Strokes
@@ -2888,7 +3452,7 @@
         drawStroke({ pts: currentDrawPts, tool: document.getElementById('drawTool').value, color: document.getElementById('drawColor').value });
       }
 
-      requestAnimationFrame(renderLoop);
+      if (!fromFallback) requestAnimationFrame(renderLoop);
     }
     requestAnimationFrame(renderLoop);
 

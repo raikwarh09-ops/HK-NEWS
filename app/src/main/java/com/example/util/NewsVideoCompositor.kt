@@ -7,6 +7,8 @@ import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -20,15 +22,23 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.example.R
+import com.example.data.model.BreakingNewsManager
 import com.example.data.model.NewsProject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 object NewsVideoCompositor {
@@ -62,20 +72,20 @@ object NewsVideoCompositor {
                 minSampleStepUs = 1_000_000L,
                 bitRate = (baseBitRate * 0.55f).toInt().coerceAtLeast(700_000)
             )
-            trimmedDurationMs > 5 * 60_000L -> AdaptiveExportProfile(
-                frameRate = if (isFast) 6 else requestedFps.coerceIn(6, 12),
-                iFrameIntervalSec = 2,
-                minSampleStepUs = 500_000L,
-                bitRate = (baseBitRate * 0.75f).toInt().coerceAtLeast(900_000)
-            )
-            trimmedDurationMs > 60_000L -> AdaptiveExportProfile(
+            trimmedDurationMs > 10 * 60_000L -> AdaptiveExportProfile(
                 frameRate = if (isFast) 10 else requestedFps.coerceIn(10, 20),
                 iFrameIntervalSec = 1,
                 minSampleStepUs = 150_000L,
+                bitRate = (baseBitRate * 0.8f).toInt().coerceAtLeast(1_100_000)
+            )
+            trimmedDurationMs > 3 * 60_000L -> AdaptiveExportProfile(
+                frameRate = if (isFast) 20 else requestedFps.coerceIn(20, 30),
+                iFrameIntervalSec = 1,
+                minSampleStepUs = 0L,
                 bitRate = baseBitRate
             )
             else -> AdaptiveExportProfile(
-                frameRate = if (isFast) 12 else requestedFps.coerceIn(12, 30),
+                frameRate = if (isFast) 24 else requestedFps.coerceIn(24, 30),
                 iFrameIntervalSec = 1,
                 minSampleStepUs = 0L,
                 bitRate = baseBitRate
@@ -83,7 +93,10 @@ object NewsVideoCompositor {
         }
     }
 
-    private class FrameSourceCache(val minSampleStepUs: Long) {
+    private class FrameSourceCache(
+        val minSampleStepUs: Long,
+        val useExactFrameSeek: Boolean = true
+    ) {
         var lastFetchedTimeUs: Long = Long.MIN_VALUE
         var lastBitmap: Bitmap? = null
 
@@ -94,9 +107,18 @@ object NewsVideoCompositor {
                 return lastBitmap
             }
             val fresh = try {
-                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (useExactFrameSeek) {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } else {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
             } catch (_: Exception) {
-                null
+                try {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } catch (_: Exception) {
+                    null
+                }
             }
             if (fresh != null) {
                 if (lastBitmap != null && lastBitmap !== fresh && !lastBitmap!!.isRecycled) {
@@ -132,11 +154,6 @@ object NewsVideoCompositor {
         onProgress: (Float) -> Unit = {}
     ): Uri? = withContext(Dispatchers.IO) {
         val isFast = project.exportFastMode
-        val (videoWidth, videoHeight) = resolveAlignedDimensions(
-            aspectPreset = project.aspectPreset,
-            resolution = if (isFast) "480p" else project.exportResolution
-        )
-
         var retriever: MediaMetadataRetriever? = null
         var videoDurationMs = project.videoTotalDurationMs.coerceIn(2000L, MAX_VIDEO_DURATION_MS)
 
@@ -160,15 +177,68 @@ object NewsVideoCompositor {
             }
         }
 
+        val trimStart = project.videoTrimStart.coerceIn(0f, 0.95f)
+        val trimEnd = project.videoTrimEnd.coerceIn(trimStart + 0.02f, 1.0f)
+        val speedFactor = project.videoSpeed.coerceIn(0.25f, 3.0f)
+        val trimmedDurationMs = (((videoDurationMs * (trimEnd - trimStart)) / speedFactor).toLong()).coerceIn(2000L, MAX_VIDEO_DURATION_MS)
+        val effectiveRes = when {
+            isFast && trimmedDurationMs > 3 * 60_000L -> "480p"
+            isFast -> "720p"
+            else -> project.exportResolution
+        }
+        val (videoWidth, videoHeight) = resolveAlignedDimensions(
+            aspectPreset = project.aspectPreset,
+            resolution = effectiveRes
+        )
+
         val sourceImageBitmap: Bitmap? = if (retriever == null) {
             val fallbackImgUri = sourceImageUri ?: sourceVideoUri
             if (fallbackImgUri != null) loadBitmapFromUri(context, fallbackImgUri) else null
         } else null
 
-        val trimStart = project.videoTrimStart.coerceIn(0f, 0.95f)
-        val trimEnd = project.videoTrimEnd.coerceIn(trimStart + 0.02f, 1.0f)
-        val speedFactor = project.videoSpeed.coerceIn(0.25f, 3.0f)
-        val trimmedDurationMs = (((videoDurationMs * (trimEnd - trimStart)) / speedFactor).toLong()).coerceIn(2000L, MAX_VIDEO_DURATION_MS)
+        var secondaryRetriever: MediaMetadataRetriever? = null
+        var secondaryDurationMs = 0L
+        var secondaryImageBitmap: Bitmap? = null
+        if ((project.layoutMode == "SPLIT_SCREEN" || project.layoutMode == "PIP_CORNER") &&
+            !project.secondaryMediaUri.isNullOrBlank()
+        ) {
+            val secUri = try { Uri.parse(project.secondaryMediaUri) } catch (_: Exception) { null }
+            if (secUri != null) {
+                val secMime = try { context.contentResolver.getType(secUri) } catch (_: Exception) { null }
+                val isVideoGuess = secMime?.startsWith("video/") == true ||
+                    secUri.toString().endsWith(".mp4", ignoreCase = true) ||
+                    secUri.toString().endsWith(".mkv", ignoreCase = true) ||
+                    secUri.toString().endsWith(".mov", ignoreCase = true) ||
+                    secUri.toString().endsWith(".webm", ignoreCase = true)
+                if (isVideoGuess) {
+                    try {
+                        secondaryRetriever = MediaMetadataRetriever().apply {
+                            if (secUri.scheme == "file" && !secUri.path.isNullOrBlank()) {
+                                setDataSource(secUri.path)
+                            } else {
+                                setDataSource(context, secUri)
+                            }
+                        }
+                        secondaryDurationMs = secondaryRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull()?.coerceAtLeast(1000L) ?: 0L
+                    } catch (_: Exception) {
+                        try { secondaryRetriever?.release() } catch (_: Exception) {}
+                        secondaryRetriever = null
+                    }
+                }
+                if (secondaryRetriever == null) {
+                    secondaryImageBitmap = loadBitmapFromUri(context, secUri)
+                }
+            }
+        }
+
+        val photoOverlayBitmap: Bitmap? = if (!project.photoOverlayUri.isNullOrBlank()) {
+            try {
+                val pUri = Uri.parse(project.photoOverlayUri)
+                loadBitmapFromUri(context, pUri)
+            } catch (_: Exception) { null }
+        } else null
+
         val profile = resolveAdaptiveExportProfile(
             trimmedDurationMs = trimmedDurationMs,
             isFast = isFast,
@@ -176,6 +246,7 @@ object NewsVideoCompositor {
             videoWidth = videoWidth,
             videoHeight = videoHeight
         )
+        val useExactFrameSeek = trimmedDurationMs <= 15 * 60_000L
         val frameRate = profile.frameRate
         val bitRate = profile.bitRate
         val totalFrames = ((trimmedDurationMs / 1000.0) * frameRate).toInt().coerceAtLeast(24)
@@ -188,6 +259,10 @@ object NewsVideoCompositor {
             project = project,
             retriever = retriever,
             sourceImageBitmap = sourceImageBitmap,
+            secondaryRetriever = secondaryRetriever,
+            secondaryDurationMs = secondaryDurationMs,
+            secondaryImageBitmap = secondaryImageBitmap,
+            photoOverlayBitmap = photoOverlayBitmap,
             totalFrames = totalFrames,
             videoDurationMs = videoDurationMs,
             videoWidth = videoWidth,
@@ -195,6 +270,7 @@ object NewsVideoCompositor {
             frameRate = frameRate,
             iFrameIntervalSec = profile.iFrameIntervalSec,
             minSampleStepUs = profile.minSampleStepUs,
+            useExactFrameSeek = useExactFrameSeek,
             bitRate = bitRate,
             splitPointRatio = splitPointRatio,
             outputFile = rawVideoFile,
@@ -202,24 +278,29 @@ object NewsVideoCompositor {
             onProgress = onProgress
         )
 
-        // Safe 480p / 12fps codec retry if high-res encoder failed
-        if (!encodedOk && coroutineContext.isActive && !isFast) {
+        // Safe 480p / 20fps codec retry if high-res encoder failed
+        if (!encodedOk && coroutineContext.isActive && !(isFast && effectiveRes == "480p")) {
             val (safeW, safeH) = resolveAlignedDimensions(project.aspectPreset, "480p")
-            val safeFps = minOf(frameRate, 12)
+            val safeFps = minOf(frameRate, 20)
             val safeTotalFrames = ((trimmedDurationMs / 1000.0) * safeFps).toInt().coerceAtLeast(24)
             encodedOk = encodeVideoWithFallbackCodecs(
                 context = context,
                 project = project,
                 retriever = retriever,
                 sourceImageBitmap = sourceImageBitmap,
+                secondaryRetriever = secondaryRetriever,
+                secondaryDurationMs = secondaryDurationMs,
+                secondaryImageBitmap = secondaryImageBitmap,
+                photoOverlayBitmap = photoOverlayBitmap,
                 totalFrames = safeTotalFrames,
                 videoDurationMs = videoDurationMs,
                 videoWidth = safeW,
                 videoHeight = safeH,
                 frameRate = safeFps,
-                iFrameIntervalSec = 2,
+                iFrameIntervalSec = 1,
                 minSampleStepUs = profile.minSampleStepUs,
-                bitRate = 1_200_000,
+                useExactFrameSeek = useExactFrameSeek,
+                bitRate = 1_400_000,
                 splitPointRatio = splitPointRatio,
                 outputFile = rawVideoFile,
                 isActiveCheck = scopeActiveCheck,
@@ -229,14 +310,22 @@ object NewsVideoCompositor {
 
         try { retriever?.release() } catch (_: Exception) {}
         try { sourceImageBitmap?.recycle() } catch (_: Exception) {}
+        try { secondaryRetriever?.release() } catch (_: Exception) {}
+        try { secondaryImageBitmap?.recycle() } catch (_: Exception) {}
+        try { photoOverlayBitmap?.recycle() } catch (_: Exception) {}
 
         if (encodedOk && coroutineContext.isActive && rawVideoFile.exists() && rawVideoFile.length() > 1024L) {
             val trimStartMs = (videoDurationMs * trimStart).toLong()
             val trimEndMs = (videoDurationMs * trimEnd).toLong()
             val speedChanged = kotlin.math.abs(speedFactor - 1.0f) > 0.03f
             val isMuted = project.videoVolume <= 0.02f || project.audioVolumeBoost <= 0.02f || project.vnReversePlayback
+            val voiceLayerUri = if (!project.voiceLayerUri.isNullOrBlank() && project.voiceLayerVolume > 0.02f) {
+                try { Uri.parse(project.voiceLayerUri) } catch (_: Exception) { null }
+            } else null
+            val hasVoiceLayer = voiceLayerUri != null
             val needsAudioDsp = !isMuted && trimmedDurationMs <= 10 * 60_000L && (
-                project.voiceChangerEffect != "NORMAL" ||
+                hasVoiceLayer ||
+                    project.voiceChangerEffect != "NORMAL" ||
                     kotlin.math.abs(project.audioPitch - 1.0f) > 0.03f ||
                     kotlin.math.abs(project.audioVolumeBoost - 1.0f) > 0.05f ||
                     project.videoVolume < 0.96f ||
@@ -244,7 +333,7 @@ object NewsVideoCompositor {
                     project.audioFadeOut ||
                     speedChanged
                 )
-            val audioMuxedOk = if (sourceVideoUri != null && !isMuted) {
+            var audioMuxedOk = if (sourceVideoUri != null && !isMuted) {
                 (if (needsAudioDsp) {
                     tryProcessAndMuxAudio(
                         context = context,
@@ -255,9 +344,10 @@ object NewsVideoCompositor {
                         trimEndMs = trimEndMs,
                         trimmedDurationMs = trimmedDurationMs,
                         speedFactor = speedFactor,
-                        project = project
+                        project = project,
+                        extraVoiceUri = voiceLayerUri
                     )
-                } else false) || (!speedChanged && tryMuxWithSourceAudio(
+                } else false) || (!speedChanged && !hasVoiceLayer && tryMuxWithSourceAudio(
                     context = context,
                     videoFile = rawVideoFile,
                     sourceAudioUri = sourceVideoUri,
@@ -265,8 +355,56 @@ object NewsVideoCompositor {
                     trimStartMs = trimStartMs,
                     trimEndMs = trimEndMs,
                     trimmedDurationMs = trimmedDurationMs
+                )) || (!needsAudioDsp && tryProcessAndMuxAudio(
+                    context = context,
+                    videoFile = rawVideoFile,
+                    sourceAudioUri = sourceVideoUri,
+                    outputFile = finalMuxedFile,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
+                    trimmedDurationMs = trimmedDurationMs,
+                    speedFactor = speedFactor,
+                    project = project,
+                    extraVoiceUri = voiceLayerUri
                 ))
+            } else if (voiceLayerUri != null) {
+                tryProcessAndMuxAudio(
+                    context = context,
+                    videoFile = rawVideoFile,
+                    sourceAudioUri = voiceLayerUri,
+                    outputFile = finalMuxedFile,
+                    trimStartMs = 0L,
+                    trimEndMs = trimmedDurationMs,
+                    trimmedDurationMs = trimmedDurationMs,
+                    speedFactor = 1.0f,
+                    project = project.copy(videoVolume = project.voiceLayerVolume, vnReversePlayback = false),
+                    extraVoiceUri = null
+                )
             } else false
+
+            if (!audioMuxedOk && !isMuted && project.voiceChangerEffect != "NORMAL" && project.headline.isNotBlank()) {
+                val ttsWavFile = File(context.cacheDir, "hk_tts_vo_${System.currentTimeMillis()}.wav")
+                val scriptToSpeak = listOf(project.category, project.headline, project.subHeadline)
+                    .filter { it.isNotBlank() }
+                    .joinToString(". ")
+                val ttsOk = com.example.audio.NewsAudioEffects.synthesizeVoiceoverWav(
+                    context = context,
+                    text = scriptToSpeak,
+                    effectId = project.voiceChangerEffect,
+                    pitch = project.audioPitch,
+                    outFile = ttsWavFile
+                )
+                audioMuxedOk = if (ttsOk && ttsWavFile.exists() && ttsWavFile.length() > 1024L) {
+                    tryProcessAndMuxWavFile(
+                        videoFile = rawVideoFile,
+                        wavFile = ttsWavFile,
+                        outputFile = finalMuxedFile,
+                        maxDurationMs = trimmedDurationMs,
+                        project = project
+                    )
+                } else false
+                ttsWavFile.delete()
+            }
 
             val fileToSave = if (audioMuxedOk && finalMuxedFile.exists() && finalMuxedFile.length() > 1024L) {
                 rawVideoFile.delete()
@@ -352,6 +490,67 @@ object NewsVideoCompositor {
         }
     }
 
+    private fun resolveExportLogoBitmap(context: Context, project: NewsProject, logoSize: Int): Bitmap? {
+        if (!project.customLogoUri.isNullOrBlank()) {
+            try {
+                val uri = Uri.parse(project.customLogoUri)
+                val customBmp = loadBitmapFromUri(context, uri)
+                if (customBmp != null) return customBmp
+            } catch (_: Exception) {}
+        }
+        val logoDrawable = ContextCompat.getDrawable(context, R.drawable.hk_news_logo)
+        return logoDrawable?.toBitmap(logoSize, logoSize)
+    }
+
+    private fun computeCenterCropSrcRect(
+        srcWidth: Int,
+        srcHeight: Int,
+        dstWidth: Float,
+        dstHeight: Float,
+        cLeft: Float,
+        cTop: Float,
+        cRight: Float,
+        cBottom: Float,
+        totalZoom: Float,
+        panX: Float,
+        panY: Float
+    ): Rect {
+        val baseX = srcWidth * cLeft.coerceIn(0f, 0.4f)
+        val baseY = srcHeight * cTop.coerceIn(0f, 0.4f)
+        val usableW = (srcWidth * (1f - cLeft - cRight)).coerceAtLeast(16f)
+        val usableH = (srcHeight * (1f - cTop - cBottom)).coerceAtLeast(16f)
+
+        val targetRatio = (dstWidth / dstHeight.coerceAtLeast(1f)).coerceIn(0.2f, 5f)
+        val usableRatio = (usableW / usableH).coerceIn(0.2f, 5f)
+
+        val fitW: Float
+        val fitH: Float
+        if (usableRatio > targetRatio) {
+            fitH = usableH
+            fitW = (fitH * targetRatio).coerceAtMost(usableW)
+        } else {
+            fitW = usableW
+            fitH = (fitW / targetRatio).coerceAtMost(usableH)
+        }
+
+        val cropW = (fitW / totalZoom.coerceIn(1f, 4f)).toInt().coerceAtLeast(8)
+        val cropH = (fitH / totalZoom.coerceIn(1f, 4f)).toInt().coerceAtLeast(8)
+
+        val maxShiftX = (usableW - cropW).coerceAtLeast(0f)
+        val maxShiftY = (usableH - cropH).coerceAtLeast(0f)
+        val panXFactor = (0.5f - panX.coerceIn(-1f, 1f) * 0.5f).coerceIn(0f, 1f)
+        val panYFactor = (0.5f - panY.coerceIn(-1f, 1f) * 0.5f).coerceIn(0f, 1f)
+
+        val cropX = (baseX + maxShiftX * panXFactor).toInt().coerceIn(0, (srcWidth - cropW).coerceAtLeast(0))
+        val cropY = (baseY + maxShiftY * panYFactor).toInt().coerceIn(0, (srcHeight - cropH).coerceAtLeast(0))
+        return Rect(
+            cropX,
+            cropY,
+            (cropX + cropW).coerceAtMost(srcWidth),
+            (cropY + cropH).coerceAtMost(srcHeight)
+        )
+    }
+
     private data class EncoderCandidate(
         val codecName: String?,
         val colorFormat: Int,
@@ -409,6 +608,10 @@ object NewsVideoCompositor {
         project: NewsProject,
         retriever: MediaMetadataRetriever?,
         sourceImageBitmap: Bitmap?,
+        secondaryRetriever: MediaMetadataRetriever?,
+        secondaryDurationMs: Long,
+        secondaryImageBitmap: Bitmap?,
+        photoOverlayBitmap: Bitmap?,
         totalFrames: Int,
         videoDurationMs: Long,
         videoWidth: Int,
@@ -416,6 +619,7 @@ object NewsVideoCompositor {
         frameRate: Int,
         iFrameIntervalSec: Int,
         minSampleStepUs: Long,
+        useExactFrameSeek: Boolean,
         bitRate: Int,
         splitPointRatio: Float?,
         outputFile: File,
@@ -432,6 +636,10 @@ object NewsVideoCompositor {
                     project = project,
                     retriever = retriever,
                     sourceImageBitmap = sourceImageBitmap,
+                    secondaryRetriever = secondaryRetriever,
+                    secondaryDurationMs = secondaryDurationMs,
+                    secondaryImageBitmap = secondaryImageBitmap,
+                    photoOverlayBitmap = photoOverlayBitmap,
                     totalFrames = totalFrames,
                     videoDurationMs = videoDurationMs,
                     videoWidth = videoWidth,
@@ -439,6 +647,7 @@ object NewsVideoCompositor {
                     frameRate = frameRate,
                     iFrameIntervalSec = iFrameIntervalSec,
                     minSampleStepUs = minSampleStepUs,
+                    useExactFrameSeek = useExactFrameSeek,
                     bitRate = bitRate,
                     splitPointRatio = splitPointRatio,
                     candidate = candidate,
@@ -452,6 +661,10 @@ object NewsVideoCompositor {
                     project = project,
                     retriever = retriever,
                     sourceImageBitmap = sourceImageBitmap,
+                    secondaryRetriever = secondaryRetriever,
+                    secondaryDurationMs = secondaryDurationMs,
+                    secondaryImageBitmap = secondaryImageBitmap,
+                    photoOverlayBitmap = photoOverlayBitmap,
                     totalFrames = totalFrames,
                     videoDurationMs = videoDurationMs,
                     videoWidth = videoWidth,
@@ -459,6 +672,7 @@ object NewsVideoCompositor {
                     frameRate = frameRate,
                     iFrameIntervalSec = iFrameIntervalSec,
                     minSampleStepUs = minSampleStepUs,
+                    useExactFrameSeek = useExactFrameSeek,
                     bitRate = bitRate,
                     splitPointRatio = splitPointRatio,
                     candidate = candidate,
@@ -479,6 +693,10 @@ object NewsVideoCompositor {
         project: NewsProject,
         retriever: MediaMetadataRetriever?,
         sourceImageBitmap: Bitmap?,
+        secondaryRetriever: MediaMetadataRetriever?,
+        secondaryDurationMs: Long,
+        secondaryImageBitmap: Bitmap?,
+        photoOverlayBitmap: Bitmap?,
         totalFrames: Int,
         videoDurationMs: Long,
         videoWidth: Int,
@@ -486,6 +704,7 @@ object NewsVideoCompositor {
         frameRate: Int,
         iFrameIntervalSec: Int,
         minSampleStepUs: Long,
+        useExactFrameSeek: Boolean,
         bitRate: Int,
         splitPointRatio: Float?,
         candidate: EncoderCandidate,
@@ -499,7 +718,8 @@ object NewsVideoCompositor {
         var isMuxerStarted = false
         var trackIndex = -1
         var samplesWritten = 0
-        val frameCache = FrameSourceCache(minSampleStepUs)
+        val frameCache = FrameSourceCache(minSampleStepUs, useExactFrameSeek)
+        val secondaryCache = FrameSourceCache(maxOf(minSampleStepUs, 200_000L), useExactFrameSeek)
 
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, videoWidth, videoHeight).apply {
@@ -507,6 +727,9 @@ object NewsVideoCompositor {
                 setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalSec)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
             }
 
             codec = if (candidate.codecName != null) {
@@ -520,9 +743,8 @@ object NewsVideoCompositor {
 
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
-            val logoDrawable = ContextCompat.getDrawable(context, R.drawable.hk_news_logo)
             val logoSize = if (videoWidth <= 864) 110 else 160
-            val logoBitmap = logoDrawable?.toBitmap(logoSize, logoSize)
+            val logoBitmap = resolveExportLogoBitmap(context, project, logoSize)
 
             val bufferInfo = MediaCodec.BufferInfo()
             val frameDurationUs = 1_000_000L / frameRate.coerceAtLeast(1)
@@ -537,9 +759,15 @@ object NewsVideoCompositor {
                         retriever = retriever,
                         frameCache = frameCache,
                         sourceImageBitmap = sourceImageBitmap,
+                        secondaryRetriever = secondaryRetriever,
+                        secondaryDurationMs = secondaryDurationMs,
+                        secondaryCache = secondaryCache,
+                        secondaryImageBitmap = secondaryImageBitmap,
+                        photoOverlayBitmap = photoOverlayBitmap,
                         logoBitmap = logoBitmap,
                         frameIndex = frameIndex,
                         totalFrames = totalFrames,
+                        frameRate = frameRate,
                         videoDurationMs = videoDurationMs,
                         videoWidth = videoWidth,
                         videoHeight = videoHeight,
@@ -587,6 +815,7 @@ object NewsVideoCompositor {
             return false
         } finally {
             frameCache.release()
+            secondaryCache.release()
             try { inputSurface?.release() } catch (_: Exception) {}
             try {
                 codec?.stop()
@@ -606,6 +835,10 @@ object NewsVideoCompositor {
         project: NewsProject,
         retriever: MediaMetadataRetriever?,
         sourceImageBitmap: Bitmap?,
+        secondaryRetriever: MediaMetadataRetriever?,
+        secondaryDurationMs: Long,
+        secondaryImageBitmap: Bitmap?,
+        photoOverlayBitmap: Bitmap?,
         totalFrames: Int,
         videoDurationMs: Long,
         videoWidth: Int,
@@ -613,6 +846,7 @@ object NewsVideoCompositor {
         frameRate: Int,
         iFrameIntervalSec: Int,
         minSampleStepUs: Long,
+        useExactFrameSeek: Boolean,
         bitRate: Int,
         splitPointRatio: Float?,
         candidate: EncoderCandidate,
@@ -626,7 +860,8 @@ object NewsVideoCompositor {
         var trackIndex = -1
         var samplesWritten = 0
         var frameBitmap: Bitmap? = null
-        val frameCache = FrameSourceCache(minSampleStepUs)
+        val frameCache = FrameSourceCache(minSampleStepUs, useExactFrameSeek)
+        val secondaryCache = FrameSourceCache(maxOf(minSampleStepUs, 200_000L), useExactFrameSeek)
 
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, videoWidth, videoHeight).apply {
@@ -634,6 +869,9 @@ object NewsVideoCompositor {
                 setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalSec)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
             }
 
             codec = if (candidate.codecName != null) {
@@ -651,9 +889,8 @@ object NewsVideoCompositor {
             val argbPixels = IntArray(videoWidth * videoHeight)
             val yuvBuffer = ByteArray(videoWidth * videoHeight * 3 / 2)
 
-            val logoDrawable = ContextCompat.getDrawable(context, R.drawable.hk_news_logo)
             val logoSize = if (videoWidth <= 864) 110 else 160
-            val logoBitmap = logoDrawable?.toBitmap(logoSize, logoSize)
+            val logoBitmap = resolveExportLogoBitmap(context, project, logoSize)
 
             val bufferInfo = MediaCodec.BufferInfo()
 
@@ -665,9 +902,15 @@ object NewsVideoCompositor {
                     retriever = retriever,
                     frameCache = frameCache,
                     sourceImageBitmap = sourceImageBitmap,
+                    secondaryRetriever = secondaryRetriever,
+                    secondaryDurationMs = secondaryDurationMs,
+                    secondaryCache = secondaryCache,
+                    secondaryImageBitmap = secondaryImageBitmap,
+                    photoOverlayBitmap = photoOverlayBitmap,
                     logoBitmap = logoBitmap,
                     frameIndex = frameIndex,
                     totalFrames = totalFrames,
+                    frameRate = frameRate,
                     videoDurationMs = videoDurationMs,
                     videoWidth = videoWidth,
                     videoHeight = videoHeight,
@@ -740,6 +983,7 @@ object NewsVideoCompositor {
             return false
         } finally {
             frameCache.release()
+            secondaryCache.release()
             try { frameBitmap?.recycle() } catch (_: Exception) {}
             try {
                 codec?.stop()
@@ -760,9 +1004,15 @@ object NewsVideoCompositor {
         retriever: MediaMetadataRetriever?,
         frameCache: FrameSourceCache,
         sourceImageBitmap: Bitmap?,
+        secondaryRetriever: MediaMetadataRetriever? = null,
+        secondaryDurationMs: Long = 0L,
+        secondaryCache: FrameSourceCache? = null,
+        secondaryImageBitmap: Bitmap? = null,
+        photoOverlayBitmap: Bitmap? = null,
         logoBitmap: Bitmap?,
         frameIndex: Int,
         totalFrames: Int,
+        frameRate: Int = 15,
         videoDurationMs: Long,
         videoWidth: Int,
         videoHeight: Int,
@@ -865,6 +1115,26 @@ object NewsVideoCompositor {
         )
         canvas.translate(-videoWidth / 2f, -videoHeight / 2f)
 
+        val isSplitMode = project.layoutMode == "SPLIT_SCREEN"
+        val primaryDstRect = if (isSplitMode) {
+            RectF(innerRect.left, innerRect.top, innerRect.centerX() - 2f, innerRect.bottom)
+        } else {
+            innerRect
+        }
+
+        val secTimeUs = if (secondaryDurationMs > 0L) {
+            effectiveTimeUs % (secondaryDurationMs * 1000L)
+        } else effectiveTimeUs
+        val secondaryFrame: Bitmap? = if (project.layoutMode == "SPLIT_SCREEN" || project.layoutMode == "PIP_CORNER") {
+            when {
+                secondaryRetriever != null && secondaryCache != null ->
+                    secondaryCache.getFrame(secondaryRetriever, secTimeUs)
+                secondaryImageBitmap != null && !secondaryImageBitmap.isRecycled ->
+                    secondaryImageBitmap
+                else -> null
+            }
+        } else null
+
         if (bgFrame != null) {
             val panZoomScale = if (project.panZoomLocked) {
                 project.panZoomStartScale
@@ -877,32 +1147,26 @@ object NewsVideoCompositor {
             )
             val totalZoom = (panZoomScale * effCropZoom).coerceIn(1.0f, 4.0f)
 
-            val cLeft = project.videoCropLeft.coerceIn(0f, 0.4f)
-            val cRight = project.videoCropRight.coerceIn(0f, 0.4f)
-            val cTop = project.videoCropTop.coerceIn(0f, 0.4f)
-            val cBottom = project.videoCropBottom.coerceIn(0f, 0.4f)
-
-            val usableW = (bgFrame.width * (1f - cLeft - cRight)).coerceAtLeast(16f)
-            val usableH = (bgFrame.height * (1f - cTop - cBottom)).coerceAtLeast(16f)
-            val cropW = (usableW / totalZoom).toInt().coerceAtLeast(8)
-            val cropH = (usableH / totalZoom).toInt().coerceAtLeast(8)
-
-            val baseOriginX = bgFrame.width * cLeft
-            val baseOriginY = bgFrame.height * cTop
-            val maxShiftX = (usableW - cropW).coerceAtLeast(0f)
-            val maxShiftY = (usableH - cropH).coerceAtLeast(0f)
-            val panXFactor = (0.5f - project.videoCropPanX.coerceIn(-1f, 1f) * 0.5f).coerceIn(0f, 1f)
-            val panYFactor = (0.5f - project.videoCropPanY.coerceIn(-1f, 1f) * 0.5f).coerceIn(0f, 1f)
-
-            val cropX = (baseOriginX + maxShiftX * panXFactor).toInt().coerceIn(0, (bgFrame.width - cropW).coerceAtLeast(0))
-            val cropY = (baseOriginY + maxShiftY * panYFactor).toInt().coerceIn(0, (bgFrame.height - cropH).coerceAtLeast(0))
-            val srcRect = Rect(cropX, cropY, (cropX + cropW).coerceAtMost(bgFrame.width), (cropY + cropH).coerceAtMost(bgFrame.height))
+            val srcRect = computeCenterCropSrcRect(
+                srcWidth = bgFrame.width,
+                srcHeight = bgFrame.height,
+                dstWidth = primaryDstRect.width(),
+                dstHeight = primaryDstRect.height(),
+                cLeft = project.videoCropLeft,
+                cTop = project.videoCropTop,
+                cRight = project.videoCropRight,
+                cBottom = project.videoCropBottom,
+                totalZoom = totalZoom,
+                panX = project.videoCropPanX,
+                panY = project.videoCropPanY
+            )
 
             val cm = buildExportColorMatrix(project)
             val combinedAlpha = (project.vnVideoOpacity.coerceIn(0.2f, 1.0f) * inAlpha * outAlpha * transAlpha).coerceIn(0.05f, 1.0f)
             val framePaint = Paint().apply {
                 colorFilter = android.graphics.ColorMatrixColorFilter(cm)
                 alpha = (combinedAlpha * 255f).toInt()
+                isFilterBitmap = true
             }
 
             if (project.chromaKeyEnabled) {
@@ -914,13 +1178,112 @@ object NewsVideoCompositor {
                     keyHex = project.chromaKeyColor,
                     similarity = project.chromaKeySimilarity
                 )
-                canvas.drawBitmap(keyedBmp, null, innerRect, framePaint)
+                canvas.drawBitmap(keyedBmp, null, primaryDstRect, framePaint)
                 keyedBmp.recycle()
             } else {
-                canvas.drawBitmap(bgFrame, srcRect, innerRect, framePaint)
+                canvas.drawBitmap(bgFrame, srcRect, primaryDstRect, framePaint)
             }
         }
+
+        // Split Screen right pane or PIP floating window
+        if (isSplitMode) {
+            val rightRect = RectF(innerRect.centerX() + 2f, innerRect.top, innerRect.right, innerRect.bottom)
+            if (secondaryFrame != null) {
+                val secSrc = computeCenterCropSrcRect(
+                    srcWidth = secondaryFrame.width,
+                    srcHeight = secondaryFrame.height,
+                    dstWidth = rightRect.width(),
+                    dstHeight = rightRect.height(),
+                    cLeft = 0f, cTop = 0f, cRight = 0f, cBottom = 0f,
+                    totalZoom = 1f, panX = 0f, panY = 0f
+                )
+                canvas.drawBitmap(secondaryFrame, secSrc, rightRect, Paint().apply { isFilterBitmap = true })
+            } else {
+                val splitPlaceholder = Paint().apply { color = android.graphics.Color.parseColor("#131D31") }
+                canvas.drawRect(rightRect, splitPlaceholder)
+            }
+            val dividerPaint = Paint().apply { color = android.graphics.Color.parseColor("#FFD54F") }
+            canvas.drawRect(innerRect.centerX() - 2f, innerRect.top, innerRect.centerX() + 2f, innerRect.bottom, dividerPaint)
+        } else if (project.layoutMode == "PIP_CORNER") {
+            val pipW = (videoWidth * 0.28f).coerceIn(130f, 360f)
+            val pipH = pipW * (9f / 16f)
+            val pipLeft = videoWidth - pipW - (videoWidth * 0.03f)
+            val pipTop = (videoHeight - pipH) * 0.44f
+            val pipRect = RectF(pipLeft, pipTop, pipLeft + pipW, pipTop + pipH)
+            canvas.drawRoundRect(
+                RectF(pipLeft - 3f, pipTop - 3f, pipLeft + pipW + 3f, pipTop + pipH + 3f),
+                10f, 10f,
+                Paint().apply { color = android.graphics.Color.parseColor("#0D1528") }
+            )
+            if (secondaryFrame != null) {
+                val secSrc = computeCenterCropSrcRect(
+                    srcWidth = secondaryFrame.width,
+                    srcHeight = secondaryFrame.height,
+                    dstWidth = pipRect.width(),
+                    dstHeight = pipRect.height(),
+                    cLeft = 0f, cTop = 0f, cRight = 0f, cBottom = 0f,
+                    totalZoom = 1f, panX = 0f, panY = 0f
+                )
+                canvas.save()
+                val clipPath = Path().apply { addRoundRect(pipRect, 8f, 8f, Path.Direction.CW) }
+                canvas.clipPath(clipPath)
+                canvas.drawBitmap(secondaryFrame, secSrc, pipRect, Paint().apply { isFilterBitmap = true })
+                canvas.restore()
+            } else {
+                canvas.drawRoundRect(pipRect, 8f, 8f, Paint().apply { color = android.graphics.Color.parseColor("#1E293B") })
+            }
+            canvas.drawRoundRect(
+                pipRect, 8f, 8f,
+                Paint().apply {
+                    color = android.graphics.Color.parseColor("#FFD54F")
+                    style = Paint.Style.STROKE
+                    strokeWidth = 3f
+                }
+            )
+            val pipTagRect = RectF(pipLeft, pipTop, pipLeft + pipW * 0.34f, pipTop + 24f)
+            canvas.drawRoundRect(pipTagRect, 4f, 4f, Paint().apply { color = android.graphics.Color.parseColor("#D50000") })
+            canvas.drawText(
+                "लाइव",
+                pipLeft + 8f,
+                pipTop + 17f,
+                Paint().apply { color = android.graphics.Color.WHITE; textSize = 14f; isFakeBoldText = true; isAntiAlias = true }
+            )
+        }
         canvas.restore()
+
+        // Independent Photo-on-Video Overlay Layer (works alongside Fullscreen, Split, and PIP)
+        if (photoOverlayBitmap != null && !photoOverlayBitmap.isRecycled) {
+            val scale = project.photoOverlayScale.coerceIn(0.4f, 2.2f)
+            val phW = (videoWidth * 0.22f * scale).coerceIn(72f, videoWidth * 0.65f)
+            val phH = phW * 0.72f
+            val phLeft = (videoWidth * 0.04f) + (project.photoOverlayOffsetX * (videoWidth / 360f))
+            val phTop = ((videoHeight - phH) * 0.48f) + (project.photoOverlayOffsetY * (videoHeight / 640f))
+            val phRect = RectF(phLeft, phTop, phLeft + phW, phTop + phH)
+            val phAlpha = (project.photoOverlayOpacity.coerceIn(0.2f, 1.0f) * 255f).toInt()
+            val phSrc = computeCenterCropSrcRect(
+                srcWidth = photoOverlayBitmap.width,
+                srcHeight = photoOverlayBitmap.height,
+                dstWidth = phRect.width(),
+                dstHeight = phRect.height(),
+                cLeft = 0f, cTop = 0f, cRight = 0f, cBottom = 0f,
+                totalZoom = 1f, panX = 0f, panY = 0f
+            )
+            canvas.save()
+            val clipP = Path().apply { addRoundRect(phRect, 10f, 10f, Path.Direction.CW) }
+            canvas.clipPath(clipP)
+            canvas.drawBitmap(photoOverlayBitmap, phSrc, phRect, Paint().apply { alpha = phAlpha; isFilterBitmap = true })
+            canvas.restore()
+            canvas.drawRoundRect(
+                phRect, 10f, 10f,
+                Paint().apply {
+                    color = android.graphics.Color.parseColor("#FFD54F")
+                    style = Paint.Style.STROKE
+                    strokeWidth = 3f
+                    alpha = phAlpha
+                    isAntiAlias = true
+                }
+            )
+        }
 
         if (project.activeTransition == "GLITCH_TV" && splitWindow > 0.05f) {
             val gPaint1 = Paint().apply { color = 0x5500E5FF }
@@ -1010,6 +1373,7 @@ object NewsVideoCompositor {
             logoBitmap = logoBitmap,
             frameIndex = frameIndex,
             totalFrames = totalFrames,
+            frameRate = frameRate,
             videoWidth = videoWidth,
             videoHeight = videoHeight
         )
@@ -1570,10 +1934,125 @@ object NewsVideoCompositor {
     }
 
     /**
+     * Decodes a voice audio URI to interleaved ShortArray matching targetSampleRate & targetChannels
+     * (bounded cleanly in RAM up to 3 minutes for safe voice-over mixing onto long videos).
+     */
+    private fun decodeVoiceLayerToPcm(
+        context: Context,
+        voiceUri: Uri,
+        targetSampleRate: Int,
+        targetChannels: Int,
+        maxFrames: Int
+    ): ShortArray? {
+        var extractor: MediaExtractor? = null
+        var decoder: MediaCodec? = null
+        return try {
+            extractor = MediaExtractor().apply {
+                if (voiceUri.scheme == "file" && !voiceUri.path.isNullOrBlank()) {
+                    setDataSource(voiceUri.path!!)
+                } else {
+                    setDataSource(context, voiceUri, null)
+                }
+            }
+            var aTrack = -1
+            var aFmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                    aTrack = i
+                    aFmt = fmt
+                    break
+                }
+            }
+            if (aTrack < 0 || aFmt == null) return null
+            val mime = aFmt.getString(MediaFormat.KEY_MIME) ?: return null
+            val srcRate = if (aFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) aFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else targetSampleRate
+            val srcCh = if (aFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) aFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2) else 1
+
+            extractor.selectTrack(aTrack)
+            decoder = MediaCodec.createDecoderByType(mime).apply {
+                configure(aFmt, null, null, 0)
+                start()
+            }
+
+            val rawList = mutableListOf<Short>()
+            val capRawShorts = ((maxFrames.toLong() * srcRate) / targetSampleRate.coerceAtLeast(8000)).toInt()
+                .coerceAtMost(srcRate * 180) * srcCh
+            val info = MediaCodec.BufferInfo()
+            var inDone = false
+            var outDone = false
+            var loops = 0
+
+            while (!outDone && loops < 20_000) {
+                loops++
+                if (!inDone) {
+                    val inIdx = decoder.dequeueInputBuffer(5_000)
+                    if (inIdx >= 0) {
+                        val buf = decoder.getInputBuffer(inIdx)
+                        if (buf != null) {
+                            val sz = extractor.readSampleData(buf, 0)
+                            if (sz < 0 || rawList.size >= capRawShorts) {
+                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inDone = true
+                            } else {
+                                decoder.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+                val outIdx = decoder.dequeueOutputBuffer(info, 5_000)
+                if (outIdx >= 0) {
+                    val outBuf = decoder.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0 && rawList.size < capRawShorts) {
+                        val sArr = ShortArray(info.size / 2)
+                        outBuf.position(info.offset)
+                        outBuf.order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(sArr)
+                        for (s in sArr) {
+                            if (rawList.size < capRawShorts) rawList.add(s) else break
+                        }
+                    }
+                    decoder.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || rawList.size >= capRawShorts) {
+                        outDone = true
+                    }
+                }
+            }
+            if (rawList.isEmpty()) return null
+            val rawArr = rawList.toShortArray()
+            val inFrames = rawArr.size / srcCh
+            val rateRatio = srcRate.toFloat() / targetSampleRate.coerceAtLeast(8000)
+            val outFrames = ((inFrames / rateRatio).toInt()).coerceIn(1, maxFrames)
+            val converted = ShortArray(outFrames * targetChannels)
+            for (f in 0 until outFrames) {
+                val srcIdxF = (f * rateRatio).toInt().coerceIn(0, inFrames - 1)
+                if (srcCh == targetChannels) {
+                    for (c in 0 until targetChannels) {
+                        converted[f * targetChannels + c] = rawArr[srcIdxF * srcCh + c]
+                    }
+                } else if (srcCh == 1 && targetChannels == 2) {
+                    val v = rawArr[srcIdxF]
+                    converted[f * 2] = v
+                    converted[f * 2 + 1] = v
+                } else {
+                    val v = ((rawArr[srcIdxF * 2].toInt() + rawArr[srcIdxF * 2 + 1].toInt()) / 2).toShort()
+                    converted[f] = v
+                }
+            }
+            converted
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { decoder?.stop(); decoder?.release() } catch (_: Exception) {}
+            try { extractor?.release() } catch (_: Exception) {}
+        }
+    }
+
+    /**
      * Real PCM Audio DSP Processor: decodes source audio -> applies Pitch shift,
      * Voice Changer Effects (DEEP_ANCHOR, FEMALE_ANCHOR, RADIO_MIC, ECHO_STUDIO,
-     * CHIPMUNK, ROBOT, MEGAPHONE, SLOW_CINEMA), Gain Boost (up to 200%) & Fade In/Out ->
-     * encodes back to AAC and muxes cleanly with the rendered MP4 video.
+     * CHIPMUNK, ROBOT, MEGAPHONE, SLOW_CINEMA, ChatGPT Personas), optional Voice Layer mixing,
+     * Gain Boost (up to 200%) & Fade In/Out -> encodes back to AAC and muxes cleanly with MP4.
      */
     private fun tryProcessAndMuxAudio(
         context: Context,
@@ -1584,7 +2063,8 @@ object NewsVideoCompositor {
         trimEndMs: Long,
         trimmedDurationMs: Long,
         speedFactor: Float,
-        project: NewsProject
+        project: NewsProject,
+        extraVoiceUri: Uri? = null
     ): Boolean {
         var videoExtractor: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
@@ -1656,6 +2136,28 @@ object NewsVideoCompositor {
             val totalOutputDurationUs = trimmedDurationMs.coerceAtLeast(1000L) * 1000L
             val maxAudioFrames = ((totalOutputDurationUs * sampleRate) / 1_000_000L).coerceAtLeast(sampleRate.toLong())
 
+            val voicePcm: ShortArray? = if (extraVoiceUri != null) {
+                decodeVoiceLayerToPcm(
+                    context = context,
+                    voiceUri = extraVoiceUri,
+                    targetSampleRate = sampleRate,
+                    targetChannels = channelCount,
+                    maxFrames = maxAudioFrames.toInt().coerceAtMost(sampleRate * 180)
+                )?.also { vp ->
+                    val voiceDsp = PcmVoiceDspProcessor(
+                        sampleRate = sampleRate,
+                        channels = channelCount,
+                        voiceEffect = project.voiceChangerEffect,
+                        pitch = project.audioPitch,
+                        gain = project.voiceLayerVolume.coerceIn(0f, 1.5f),
+                        fadeIn = false,
+                        fadeOut = false,
+                        totalDurationUs = totalOutputDurationUs
+                    )
+                    voiceDsp.processInPlace(vp, 0L)
+                }
+            } else null
+
             audioExtractor.selectTrack(aTrackIdx)
             if (startUs > 0L) {
                 audioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -1664,9 +2166,9 @@ object NewsVideoCompositor {
             val dspProcessor = PcmVoiceDspProcessor(
                 sampleRate = sampleRate,
                 channels = channelCount,
-                voiceEffect = project.voiceChangerEffect,
-                pitch = project.audioPitch,
-                gain = (project.videoVolume * project.audioVolumeBoost).coerceIn(0f, 2.0f),
+                voiceEffect = if (voicePcm != null) "NORMAL" else project.voiceChangerEffect,
+                pitch = if (voicePcm != null) 1.0f else project.audioPitch,
+                gain = (project.videoVolume * project.audioVolumeBoost * if (voicePcm != null && project.audioAutoDucking) 0.45f else 1.0f).coerceIn(0f, 2.0f),
                 fadeIn = project.audioFadeIn,
                 fadeOut = project.audioFadeOut,
                 totalDurationUs = totalOutputDurationUs
@@ -1737,6 +2239,16 @@ object NewsVideoCompositor {
                             } else rawPcm
                             dspProcessor.processInPlace(pcm, outPtsUs)
 
+                            if (voicePcm != null && voicePcm.isNotEmpty()) {
+                                val startShortIdx = encodedAudioSamples * channelCount
+                                val vSize = voicePcm.size
+                                for (k in pcm.indices) {
+                                    val vIdx = ((startShortIdx + k) % vSize).toInt()
+                                    val mixed = pcm[k].toInt() + voicePcm[vIdx].toInt()
+                                    pcm[k] = mixed.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                                }
+                            }
+
                             var offsetShorts = 0
                             while (offsetShorts < pcm.size && encodedAudioSamples < maxAudioFrames) {
                                 val encInIdx = encoder.dequeueInputBuffer(10_000)
@@ -1799,6 +2311,177 @@ object NewsVideoCompositor {
             try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
             try { videoExtractor?.release() } catch (_: Exception) {}
             try { audioExtractor?.release() } catch (_: Exception) {}
+            try { if (muxerStarted) muxer?.stop(); muxer?.release() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Reads synthesized PCM WAV audio (from TextToSpeech), applies ChatGPT/Voice DSP & pitch,
+     * encodes to AAC, and muxes into the MP4 output file cleanly.
+     */
+    private fun tryProcessAndMuxWavFile(
+        videoFile: File,
+        wavFile: File,
+        outputFile: File,
+        maxDurationMs: Long,
+        project: NewsProject
+    ): Boolean {
+        var videoExtractor: MediaExtractor? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        return try {
+            val wavBytes = wavFile.readBytes()
+            if (wavBytes.size < 44) return false
+
+            var channels = ((wavBytes[23].toInt() and 0xFF) shl 8) or (wavBytes[22].toInt() and 0xFF)
+            channels = channels.coerceIn(1, 2)
+            val sampleRate = ((wavBytes[27].toInt() and 0xFF) shl 24) or
+                ((wavBytes[26].toInt() and 0xFF) shl 16) or
+                ((wavBytes[25].toInt() and 0xFF) shl 8) or
+                (wavBytes[24].toInt() and 0xFF)
+            val safeRate = if (sampleRate in 8000..96000) sampleRate else 24000
+
+            var dataOffset = 12
+            var dataSize = 0
+            while (dataOffset + 8 <= wavBytes.size) {
+                val chunkId = String(wavBytes, dataOffset, 4, Charsets.US_ASCII)
+                val chunkSz = ((wavBytes[dataOffset + 7].toInt() and 0xFF) shl 24) or
+                    ((wavBytes[dataOffset + 6].toInt() and 0xFF) shl 16) or
+                    ((wavBytes[dataOffset + 5].toInt() and 0xFF) shl 8) or
+                    (wavBytes[dataOffset + 4].toInt() and 0xFF)
+                if (chunkId == "data") {
+                    dataOffset += 8
+                    dataSize = minOf(chunkSz.coerceAtLeast(0), wavBytes.size - dataOffset)
+                    break
+                }
+                dataOffset += 8 + chunkSz.coerceAtLeast(0)
+            }
+            if (dataSize < 2) return false
+
+            val totalShorts = dataSize / 2
+            val allPcm = ShortArray(totalShorts)
+            java.nio.ByteBuffer.wrap(wavBytes, dataOffset, totalShorts * 2)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .asShortBuffer()
+                .get(allPcm)
+
+            val maxSamplesPerCh = ((maxDurationMs.coerceAtLeast(1000L) * safeRate) / 1000L).toInt()
+            val usableShorts = minOf(allPcm.size, maxSamplesPerCh * channels)
+            val clippedPcm = if (usableShorts < allPcm.size) allPcm.copyOf(usableShorts) else allPcm
+
+            val totalDurationUs = ((usableShorts.toLong() / channels) * 1_000_000L) / safeRate
+            val dsp = PcmVoiceDspProcessor(
+                sampleRate = safeRate,
+                channels = channels,
+                voiceEffect = project.voiceChangerEffect,
+                pitch = 1.0f, // TTS already applied persona pitch; preserve clarity + apply EQ/room sheen
+                gain = project.audioVolumeBoost.coerceIn(0.6f, 1.8f),
+                fadeIn = project.audioFadeIn,
+                fadeOut = project.audioFadeOut,
+                totalDurationUs = totalDurationUs
+            )
+            dsp.processInPlace(clippedPcm, 0L)
+
+            videoExtractor = MediaExtractor().apply { setDataSource(videoFile.absolutePath) }
+            var vTrackIdx = -1
+            var vFormat: MediaFormat? = null
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+                    vTrackIdx = i
+                    vFormat = fmt
+                    break
+                }
+            }
+            if (vTrackIdx < 0 || vFormat == null) return false
+
+            val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, safeRate, channels).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+            }
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+                configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                start()
+            }
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val muxVideoTrack = muxer.addTrack(vFormat)
+            var muxAudioTrack = -1
+            var videoCopied = false
+            val encInfo = MediaCodec.BufferInfo()
+            var offsetShorts = 0
+            var eosQueued = false
+            var encDone = false
+            var loops = 0
+
+            while (!encDone && loops < 10_000) {
+                loops++
+                if (!eosQueued) {
+                    val inIdx = encoder.dequeueInputBuffer(5_000)
+                    if (inIdx >= 0) {
+                        val inBuf = encoder.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            inBuf.clear()
+                            if (offsetShorts >= clippedPcm.size) {
+                                val ptsUs = ((offsetShorts.toLong() / channels) * 1_000_000L) / safeRate
+                                encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                eosQueued = true
+                            } else {
+                                val maxShorts = inBuf.remaining() / 2
+                                val chunk = minOf(maxShorts, clippedPcm.size - offsetShorts)
+                                inBuf.order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(clippedPcm, offsetShorts, chunk)
+                                val ptsUs = ((offsetShorts.toLong() / channels) * 1_000_000L) / safeRate
+                                encoder.queueInputBuffer(inIdx, 0, chunk * 2, ptsUs, 0)
+                                offsetShorts += chunk
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = encoder.dequeueOutputBuffer(encInfo, 5_000)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    if (!muxerStarted) {
+                        muxAudioTrack = muxer.addTrack(encoder.outputFormat)
+                        muxer.start()
+                        muxerStarted = true
+                        if (!videoCopied) {
+                            val vBuf = ByteBuffer.allocate(512 * 1024)
+                            val vInfo = MediaCodec.BufferInfo()
+                            videoExtractor.selectTrack(vTrackIdx)
+                            while (true) {
+                                val sz = videoExtractor.readSampleData(vBuf, 0)
+                                if (sz < 0) break
+                                vInfo.offset = 0
+                                vInfo.size = sz
+                                vInfo.presentationTimeUs = videoExtractor.sampleTime
+                                @Suppress("DEPRECATION")
+                                vInfo.flags = videoExtractor.sampleFlags
+                                muxer.writeSampleData(muxVideoTrack, vBuf, vInfo)
+                                videoExtractor.advance()
+                            }
+                            videoCopied = true
+                        }
+                    }
+                } else if (outIdx >= 0) {
+                    val outBuf = encoder.getOutputBuffer(outIdx)
+                    if (outBuf != null && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && encInfo.size > 0 && muxerStarted && muxAudioTrack >= 0) {
+                        outBuf.position(encInfo.offset)
+                        outBuf.limit(encInfo.offset + encInfo.size)
+                        muxer.writeSampleData(muxAudioTrack, outBuf, encInfo)
+                    }
+                    encoder.releaseOutputBuffer(outIdx, false)
+                    if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) encDone = true
+                }
+            }
+            muxerStarted && videoCopied
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
+        } finally {
+            try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
+            try { videoExtractor?.release() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop(); muxer?.release() } catch (_: Exception) {}
         }
     }
@@ -1881,7 +2564,7 @@ object NewsVideoCompositor {
                         val tap2 = (writePos - (ph2 * halfBuf) + pitchBufSize) % pitchBufSize
                         val i1 = tap1.toInt().coerceIn(0, pitchBufSize - 1)
                         val i2 = tap2.toInt().coerceIn(0, pitchBufSize - 1)
-                        val w1 = 1f - kotlin.math.abs(2f * phasor - 1f)
+                        val w1 = 0.5f - 0.5f * kotlin.math.cos(2.0 * Math.PI * phasor).toFloat()
                         x = ring[i1] * w1 + ring[i2] * (1f - w1)
                     }
 
@@ -1955,22 +2638,75 @@ object NewsVideoCompositor {
     }
 
     private fun drawStudioBackdrop(canvas: Canvas, frameIndex: Int, totalFrames: Int, width: Int, height: Int) {
+        val w = width.toFloat()
+        val h = height.toFloat()
         val bgPaint = Paint().apply {
             shader = LinearGradient(
-                0f, 0f, 0f, height.toFloat(),
-                android.graphics.Color.parseColor("#060A16"),
-                android.graphics.Color.parseColor("#101935"),
+                0f, 0f, w, h,
+                intArrayOf(
+                    android.graphics.Color.parseColor("#050914"),
+                    android.graphics.Color.parseColor("#0D1B3E"),
+                    android.graphics.Color.parseColor("#180A18")
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        canvas.drawRect(0f, 0f, w, h, bgPaint)
 
-        val lightX = (width * (frameIndex.toFloat() / totalFrames))
-        val lightPaint = Paint().apply {
-            color = android.graphics.Color.parseColor("#15244A")
-            alpha = 80
+        // Broadcast newsroom orbital rings & light sweep
+        val phase = (frameIndex.toFloat() / totalFrames.coerceAtLeast(1))
+        val cx = w * 0.5f
+        val cy = h * 0.44f
+        val ringPaint = Paint().apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = android.graphics.Color.parseColor("#2A4D8F")
+            alpha = 95
+            isAntiAlias = true
         }
-        canvas.drawCircle(lightX, height * 0.35f, width * 0.22f, lightPaint)
+        canvas.drawCircle(cx, cy, minOf(w, h) * 0.28f, ringPaint)
+        canvas.drawCircle(cx, cy, minOf(w, h) * 0.42f, ringPaint)
+
+        // Subtle studio perspective floor grid
+        val horizonY = h * 0.68f
+        val gridPaint = Paint().apply {
+            color = android.graphics.Color.parseColor("#1E3A6E")
+            alpha = 75
+            strokeWidth = 1.5f
+        }
+        canvas.drawLine(0f, horizonY, w, horizonY, gridPaint)
+        for (i in 1..4) {
+            val y = horizonY + (h - horizonY) * (i / 4f)
+            canvas.drawLine(0f, y, w, y, gridPaint)
+        }
+        for (i in -4..4) {
+            val xTop = cx + i * (w * 0.08f)
+            val xBot = cx + i * (w * 0.22f)
+            canvas.drawLine(xTop, horizonY, xBot, h, gridPaint)
+        }
+
+        // Studio spotlight sweep
+        val lightX = w * (0.2f + 0.6f * kotlin.math.sin(phase * Math.PI).toFloat())
+        val lightPaint = Paint().apply {
+            shader = RadialGradient(
+                lightX, h * 0.34f, w * 0.32f,
+                intArrayOf(0x3800B0FF, 0x18FF1744, 0x00000000),
+                null, Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w, h, lightPaint)
+    }
+
+    private fun drawSlantedPlate(canvas: Canvas, rect: RectF, slantPx: Float, paint: Paint) {
+        val path = Path().apply {
+            moveTo(rect.left, rect.top)
+            lineTo(rect.right, rect.top)
+            lineTo((rect.right - slantPx).coerceAtLeast(rect.left + 8f), rect.bottom)
+            lineTo(rect.left, rect.bottom)
+            close()
+        }
+        canvas.drawPath(path, paint)
     }
 
     private fun drawBroadcastOverlays(
@@ -1979,326 +2715,655 @@ object NewsVideoCompositor {
         logoBitmap: Bitmap?,
         frameIndex: Int,
         totalFrames: Int,
+        frameRate: Int = 15,
         videoWidth: Int,
         videoHeight: Int
     ) {
-        val scale = videoWidth / 400f
+        val w = videoWidth.toFloat()
+        val h = videoHeight.toFloat()
+        val minDim = minOf(w, h)
+        val margin = (minDim * 0.025f).coerceIn(14f, 28f)
+        val unitScale = (minDim / 480f).coerceIn(0.82f, 2.2f)
+
         val themeColor = try {
             android.graphics.Color.parseColor(project.themeColorHex)
         } catch (_: Exception) {
             android.graphics.Color.parseColor("#C62828")
         }
-        val themePaint = Paint().apply { color = themeColor }
+        val goldColor = android.graphics.Color.parseColor("#FFD54F")
+        val darkNavy = android.graphics.Color.parseColor("#0A1224")
 
-        // ================= 1. CHANNEL LOGO (with Finger Drag Offset) =================
-        if (project.showLogo && logoBitmap != null) {
-            val baseLogoSize = if (videoWidth <= 854) 84f else 115f
-            val baseLogoX = if (project.logoPosition.contains("LEFT")) 20f else (videoWidth - baseLogoSize - 20f)
-            val baseLogoY = if (project.logoPosition.contains("BOTTOM")) (videoHeight - 200f) else 18f
+        val exportElapsedMs = (frameIndex.toLong() * 1000L) / frameRate.coerceAtLeast(1)
+        val breakingState = BreakingNewsManager.resolveFrameState(
+            project = project,
+            elapsedMs = exportElapsedMs,
+            isPlaying = true
+        )
+        val activeBreakingCat = breakingState.item.category
+        val activeBreakingHeadline = breakingState.item.headline
+        val activeBreakingSub = breakingState.item.subHeadline
+        val activeBreakingTicker = breakingState.item.tickerText.ifBlank { project.tickerText }
+        val activeBreakingIdxBadge = if (project.multiBreakingEnabled && breakingState.totalCount > 1) {
+            "ब्रेकिंग ${breakingState.activeIndex + 1}/${breakingState.totalCount}"
+        } else {
+            null
+        }
 
-            val logoX = baseLogoX + (project.logoOffsetX * (videoWidth / 360f))
-            val logoY = baseLogoY + (project.logoOffsetY * (videoHeight / 640f))
-
-            val logoCard = RectF(logoX, logoY, logoX + baseLogoSize, logoY + baseLogoSize)
-            val cardBg = Paint().apply {
-                color = android.graphics.Color.parseColor("#0D47A1")
-                style = Paint.Style.FILL
+        // Subtle bottom gradient scrim so white/gold broadcast text is crisp over bright footage
+        if (project.showHeadline || project.showTicker || project.showReporterCard) {
+            val scrimPaint = Paint().apply {
+                shader = LinearGradient(
+                    0f, h * 0.66f, 0f, h,
+                    intArrayOf(0x00050914, 0x99050914.toInt(), 0xD8050914.toInt()),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
             }
-            canvas.drawRoundRect(logoCard, 10f, 10f, cardBg)
+            canvas.drawRect(0f, h * 0.66f, w, h, scrimPaint)
+        }
+
+        // ================= 1. CHANNEL LOGO (honors logoScale, logoOpacity, and position) =================
+        var rightLogoBottomY = margin
+        var leftLogoEndX = margin
+        if (project.showLogo && logoBitmap != null) {
+            val lScale = project.logoScale.coerceIn(0.6f, 1.8f)
+            val baseLogoSize = 68f * unitScale * lScale
+            val baseLogoX = if (project.logoPosition.contains("LEFT")) margin else (w - baseLogoSize - margin)
+            val baseLogoY = if (project.logoPosition.contains("BOTTOM")) (h - baseLogoSize - 170f * unitScale) else margin
+
+            val logoX = baseLogoX + (project.logoOffsetX * (w / 360f))
+            val logoY = baseLogoY + (project.logoOffsetY * (h / 640f))
+
+            val logoAlphaInt = (project.logoOpacity.coerceIn(0.2f, 1.0f) * 255f).toInt()
+            val logoCard = RectF(logoX, logoY, logoX + baseLogoSize, logoY + baseLogoSize)
+
+            // Drop shadow
+            canvas.drawRoundRect(
+                RectF(logoX + 2f, logoY + 3f, logoX + baseLogoSize + 2f, logoY + baseLogoSize + 3f),
+                12f, 12f,
+                Paint().apply { color = 0x77000000; alpha = (logoAlphaInt * 0.55f).toInt() }
+            )
+            val cardBg = Paint().apply {
+                shader = LinearGradient(
+                    logoX, logoY, logoX + baseLogoSize, logoY + baseLogoSize,
+                    android.graphics.Color.parseColor("#0D47A1"),
+                    android.graphics.Color.parseColor("#071C44"),
+                    Shader.TileMode.CLAMP
+                )
+                alpha = logoAlphaInt
+            }
+            canvas.drawRoundRect(logoCard, 12f, 12f, cardBg)
 
             val goldBorder = Paint().apply {
-                color = android.graphics.Color.parseColor("#FFD54F")
+                color = goldColor
                 style = Paint.Style.STROKE
-                strokeWidth = 2.5f
+                strokeWidth = 2.4f * unitScale.coerceAtMost(1.4f)
+                alpha = logoAlphaInt
+                isAntiAlias = true
             }
-            canvas.drawRoundRect(logoCard, 10f, 10f, goldBorder)
+            canvas.drawRoundRect(logoCard, 12f, 12f, goldBorder)
 
-            val dstLogo = RectF(logoX + 3f, logoY + 3f, logoX + baseLogoSize - 3f, logoY + baseLogoSize - 3f)
-            canvas.drawBitmap(logoBitmap, null, dstLogo, null)
+            val dstLogo = RectF(logoX + 4f, logoY + 4f, logoX + baseLogoSize - 4f, logoY + baseLogoSize - 4f)
+            val bmpPaint = Paint().apply { alpha = logoAlphaInt; isFilterBitmap = true }
+            canvas.drawBitmap(logoBitmap, null, dstLogo, bmpPaint)
 
-            // Animated Shine Sweep over logo
             if (project.logoAnimation == "SHINE_SWEEP") {
                 val shinePhase = (frameIndex % 30) / 30f
                 val sweepX = logoX - 25f + ((baseLogoSize + 50f) * shinePhase)
                 val shinePaint = Paint().apply {
                     shader = LinearGradient(
-                        sweepX, logoY, sweepX + 30f, logoY + baseLogoSize,
-                        intArrayOf(0x00FFFFFF, 0x88FFFFFF.toInt(), 0xAAFFD54F.toInt(), 0x00FFFFFF),
-                        null,
-                        Shader.TileMode.CLAMP
+                        sweepX, logoY, sweepX + 28f, logoY + baseLogoSize,
+                        intArrayOf(0x00FFFFFF, 0x77FFFFFF, 0x99FFD54F.toInt(), 0x00FFFFFF),
+                        null, Shader.TileMode.CLAMP
                     )
                 }
-                canvas.drawRoundRect(logoCard, 10f, 10f, shinePaint)
+                canvas.drawRoundRect(logoCard, 12f, 12f, shinePaint)
             }
-        }
 
-        // ================= 2. LIVE BADGE (with Finger Drag Offset) =================
-        if (project.showLiveBadge) {
-            val baseLiveX = if (project.liveBadgePosition == "TOP_RIGHT") {
-                (videoWidth - 130f)
+            if (project.logoPosition == "TOP_RIGHT") {
+                rightLogoBottomY = logoY + baseLogoSize + 6f * unitScale
             } else if (project.logoPosition == "TOP_LEFT") {
-                (if (videoWidth <= 854) 120f else 155f)
+                leftLogoEndX = logoX + baseLogoSize + 8f * unitScale
+            }
+        }
+
+        // ================= 2. LIVE BADGE (solid crimson pill + blinking live dot, zero overlap) =================
+        var topLeftRowEndX = leftLogoEndX
+        var topLeftBottomY = margin + 32f * unitScale
+        if (project.showLiveBadge) {
+            val liveScale = project.liveBadgeScale.coerceIn(0.7f, 1.5f)
+            val liveTextStr = project.liveBadgeText.ifBlank { "LIVE" }.take(10)
+            val liveTextPaint = Paint().apply {
+                color = android.graphics.Color.WHITE
+                textSize = 14f * unitScale * liveScale
+                isFakeBoldText = true
+                isAntiAlias = true
+            }
+            val textW = liveTextPaint.measureText(liveTextStr)
+            val liveW = (28f * unitScale * liveScale) + textW + (10f * unitScale)
+            val liveH = 26f * unitScale * liveScale
+
+            val baseLiveX = if (project.liveBadgePosition == "TOP_RIGHT") {
+                w - margin - liveW
             } else {
-                20f
+                leftLogoEndX
             }
-            val baseLiveY = 22f
-
-            val liveX = baseLiveX + (project.liveBadgeOffsetX * (videoWidth / 360f))
-            val liveY = baseLiveY + (project.liveBadgeOffsetY * (videoHeight / 640f))
-            val liveScale = project.liveBadgeScale.coerceIn(0.7f, 1.6f)
-            val liveW = (if (videoWidth <= 854) 75f else 90f) * liveScale
-            val liveH = (if (videoWidth <= 854) 34f else 42f) * liveScale
-
-            val livePaint = Paint().apply {
-                color = android.graphics.Color.RED
-                style = Paint.Style.FILL
+            val baseLiveY = if (project.liveBadgePosition == "TOP_RIGHT" && project.logoPosition == "TOP_RIGHT") {
+                rightLogoBottomY
+            } else {
+                margin
             }
-            canvas.drawRoundRect(RectF(liveX, liveY, liveX + liveW, liveY + liveH), 5f, 5f, livePaint)
 
-            val blink = (frameIndex % 15) < 8
+            val liveX = baseLiveX + (project.liveBadgeOffsetX * (w / 360f))
+            val liveY = baseLiveY + (project.liveBadgeOffsetY * (h / 640f))
+
+            val liveRect = RectF(liveX, liveY, liveX + liveW, liveY + liveH)
+            val liveBg = Paint().apply {
+                shader = LinearGradient(
+                    liveX, liveY, liveX + liveW, liveY,
+                    android.graphics.Color.parseColor("#E53935"),
+                    android.graphics.Color.parseColor("#B71C1C"),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(liveRect, 5f, 5f, liveBg)
+            canvas.drawRoundRect(
+                liveRect, 5f, 5f,
+                Paint().apply { color = 0xAAFFFFFF.toInt(); style = Paint.Style.STROKE; strokeWidth = 1.2f }
+            )
+
+            val blink = (frameIndex % 16) < 9
             if (blink) {
-                val dotPaint = Paint().apply { color = android.graphics.Color.WHITE }
-                canvas.drawCircle(liveX + 14f, liveY + (liveH / 2f), 4f, dotPaint)
+                canvas.drawCircle(
+                    liveX + 12f * unitScale * liveScale,
+                    liveY + liveH / 2f,
+                    4.2f * unitScale * liveScale,
+                    Paint().apply { color = android.graphics.Color.WHITE; isAntiAlias = true }
+                )
             }
+            canvas.drawText(
+                liveTextStr,
+                liveX + 21f * unitScale * liveScale,
+                liveY + liveH * 0.7f,
+                liveTextPaint
+            )
 
-            val liveText = Paint().apply {
-                color = android.graphics.Color.WHITE
-                textSize = (if (videoWidth <= 854) 16f else 20f) * liveScale
-                isFakeBoldText = true
-                isAntiAlias = true
+            if (project.liveBadgePosition != "TOP_RIGHT") {
+                topLeftRowEndX = liveX + liveW + 8f * unitScale
+                topLeftBottomY = maxOf(topLeftBottomY, liveY + liveH + 6f * unitScale)
+            } else {
+                rightLogoBottomY = liveY + liveH + 6f * unitScale
             }
-            canvas.drawText(project.liveBadgeText.ifBlank { "LIVE" }.take(10), liveX + 24f, liveY + (liveH * 0.68f), liveText)
         }
 
-        // ================= 3. LOCATION CHIP (with Finger Drag Offset) =================
+        // ================= 3. LOCATION BADGE (placed cleanly on top-left next to LIVE, never overlapping top-right logo) =================
         if (project.showLocation && project.location.isNotBlank()) {
-            val chipW = if (videoWidth <= 854) 180f else 240f
-            val baseLocX = videoWidth - chipW - 20f
-            val baseLocY = 22f
-
-            val locX = baseLocX + (project.locationOffsetX * (videoWidth / 360f))
-            val locY = baseLocY + (project.locationOffsetY * (videoHeight / 640f))
-            val locH = if (videoWidth <= 854) 34f else 42f
-
-            val locPaint = Paint().apply {
-                color = android.graphics.Color.parseColor("#0F172A")
-            }
-            canvas.drawRoundRect(RectF(locX, locY, locX + chipW, locY + locH), 5f, 5f, locPaint)
-
-            val locBorder = Paint().apply {
-                color = android.graphics.Color.parseColor("#FFD54F")
-                style = Paint.Style.STROKE
-                strokeWidth = 1.5f
-            }
-            canvas.drawRoundRect(RectF(locX, locY, locX + chipW, locY + locH), 5f, 5f, locBorder)
-
-            val locText = Paint().apply {
-                color = android.graphics.Color.parseColor("#FFD54F")
-                textSize = if (videoWidth <= 854) 15f else 18f
+            val locTextPaint = Paint().apply {
+                color = android.graphics.Color.WHITE
+                textSize = 12.5f * unitScale
                 isFakeBoldText = true
                 isAntiAlias = true
             }
-            canvas.drawText("📍 ${project.location}", locX + 12f, locY + (locH * 0.68f), locText)
+            val locStr = project.location.trim().take(24)
+            val locW = locTextPaint.measureText(locStr) + 28f * unitScale
+            val locH = 24f * unitScale
+            val fitsNextToLive = (topLeftRowEndX + locW) < (w * 0.72f)
+            val baseLocX = if (fitsNextToLive) topLeftRowEndX else margin
+            val baseLocY = if (fitsNextToLive) margin + 1f else topLeftBottomY
+
+            val locX = baseLocX + (project.locationOffsetX * (w / 360f))
+            val locY = baseLocY + (project.locationOffsetY * (h / 640f))
+            val locRect = RectF(locX, locY, locX + locW, locY + locH)
+            canvas.drawRoundRect(locRect, 5f, 5f, Paint().apply { color = 0xD90F172A.toInt() })
+            canvas.drawRoundRect(
+                locRect, 5f, 5f,
+                Paint().apply { color = goldColor; style = Paint.Style.STROKE; strokeWidth = 1.2f }
+            )
+            // Gold pin dot
+            canvas.drawCircle(
+                locX + 11f * unitScale,
+                locY + locH / 2f,
+                4f * unitScale,
+                Paint().apply { color = android.graphics.Color.parseColor("#FFB300"); isAntiAlias = true }
+            )
+            canvas.drawText(locStr, locX + 19f * unitScale, locY + locH * 0.7f, locTextPaint)
+            topLeftBottomY = maxOf(topLeftBottomY, locY + locH + 6f * unitScale)
         }
 
-        // ================= 4. REPORTER LOWER THIRD (with Finger Drag Offset) =================
-        if (project.showReporterCard && project.reporterName.isNotBlank()) {
-            val repScale = project.reporterScale.coerceIn(0.7f, 1.6f)
-            val repW = (if (videoWidth <= 854) 320f else 440f) * repScale
-            val repH = (if (videoWidth <= 854) 52f else 66f) * repScale
-            val baseRepY = videoHeight - (if (videoWidth <= 854) 170f else 225f)
-            val baseRepX = if (project.reporterPosition == "BOTTOM_RIGHT") (videoWidth - repW - 20f) else 20f
-
-            val repX = baseRepX + (project.reporterOffsetX * (videoWidth / 360f))
-            val repY = baseRepY + (project.reporterOffsetY * (videoHeight / 640f))
-
-            val repCard = RectF(repX, repY, repX + repW, repY + repH)
-            val repBg = Paint().apply {
-                color = android.graphics.Color.parseColor("#0F172A")
-            }
-            canvas.drawRoundRect(repCard, 6f, 6f, repBg)
-
-            canvas.drawRect(repX, repY, repX + 8f, repY + repH, themePaint)
-
-            val repNamePaint = Paint().apply {
-                color = android.graphics.Color.WHITE
-                textSize = (if (videoWidth <= 854) 19f else 24f) * repScale
+        // ================= 4. LIVE CLOCK BADGE (previously missing in export!) =================
+        if (project.showClock) {
+            val cScale = project.clockScale.coerceIn(0.7f, 1.5f)
+            val clockStr = project.manualClockText.ifBlank {
+                val baseMs = System.currentTimeMillis() + ((frameIndex * 1000L) / frameRate.coerceAtLeast(1))
+                SimpleDateFormat("hh:mm:ss a", Locale.getDefault()).format(Date(baseMs))
+            }.take(16)
+            val clockPaint = Paint().apply {
+                color = goldColor
+                textSize = 11.5f * unitScale * cScale
                 isFakeBoldText = true
                 isAntiAlias = true
             }
-            canvas.drawText(project.reporterName, repX + 18f, repY + (repH * 0.48f), repNamePaint)
-
-            val repRolePaint = Paint().apply {
-                color = android.graphics.Color.parseColor("#FFD54F")
-                textSize = (if (videoWidth <= 854) 13f else 16f) * repScale
-                isAntiAlias = true
+            val clockW = clockPaint.measureText(clockStr) + 16f * unitScale
+            val clockH = 22f * unitScale * cScale
+            val baseClkX = if (project.clockPosition == "TOP_LEFT") margin else (w - margin - clockW)
+            val baseClkY = if (project.clockPosition == "TOP_LEFT") topLeftBottomY else rightLogoBottomY
+            val clkX = baseClkX + (project.clockOffsetX * (w / 360f))
+            val clkY = baseClkY + (project.clockOffsetY * (h / 640f))
+            val clkRect = RectF(clkX, clkY, clkX + clockW, clkY + clockH)
+            canvas.drawRoundRect(clkRect, 4f, 4f, Paint().apply { color = 0xE6070B14.toInt() })
+            canvas.drawRoundRect(
+                clkRect, 4f, 4f,
+                Paint().apply { color = 0x88FFD54F.toInt(); style = Paint.Style.STROKE; strokeWidth = 1f }
+            )
+            canvas.drawText(clockStr, clkX + 8f * unitScale, clkY + clockH * 0.72f, clockPaint)
+            if (project.clockPosition == "TOP_LEFT") {
+                topLeftBottomY = clkY + clockH + 6f * unitScale
             }
-            canvas.drawText("${project.reporterRole} • ${project.location}", repX + 18f, repY + (repH * 0.85f), repRolePaint)
         }
 
-        // ================= 5 & 6. BREAKING NEWS RIBBON + ANIMATED HEADLINE CARD =================
-        if (project.showHeadline) {
-            val headScale = project.headlineScale.coerceIn(0.7f, 1.6f)
-            val ribbonH = (if (videoWidth <= 854) 30f else 38f) * headScale
-            val ribbonY = videoHeight - (if (videoWidth <= 854) 115f else 158f) + (project.headlineOffsetY * (videoHeight / 640f))
-            val ribbonW = (if (videoWidth <= 854) 210f else 280f) * headScale
-            canvas.drawRect(0f, ribbonY, ribbonW, ribbonY + ribbonH, themePaint)
-
-            val ribbonText = Paint().apply {
-                color = android.graphics.Color.parseColor("#FFD54F")
-                textSize = (if (videoWidth <= 854) 16f else 20f) * headScale
-                isFakeBoldText = true
-                isAntiAlias = true
-            }
-            canvas.drawText(project.category.uppercase(), 16f, ribbonY + (ribbonH * 0.7f), ribbonText)
-
-            val headH = (if (videoWidth <= 854) 58f else 76f) * headScale
-            val baseHeadY = videoHeight - (if (videoWidth <= 854) 86f else 120f)
-            val headY = baseHeadY + (project.headlineOffsetY * (videoHeight / 640f))
-            val headX = (project.headlineOffsetX * (videoWidth / 360f))
-
-            val headBg = Paint().apply {
-                color = android.graphics.Color.parseColor("#0B132B")
-            }
-            canvas.drawRect(0f, headY, videoWidth.toFloat(), headY + headH, headBg)
-
-            // Headline Animation effects in exported video
-            val headPhase = (frameIndex % 36) / 36f
-            if (project.headlineAnimation == "SHINE_SWEEP" || project.headlineAnimation == "SLIDE_REVEAL") {
-                val sweepStart = -120f + (videoWidth + 240f) * headPhase
-                val sweepPaint = Paint().apply {
-                    shader = LinearGradient(
-                        sweepStart, headY, sweepStart + 140f, headY + headH,
-                        intArrayOf(0x00FFFFFF, 0x44FFD54F, 0x00FFFFFF),
-                        null,
-                        Shader.TileMode.CLAMP
-                    )
-                }
-                canvas.drawRect(0f, headY, videoWidth.toFloat(), headY + headH, sweepPaint)
-            }
-
-            val lineFlash = (frameIndex % 16) < 8
-            val goldLine = Paint().apply {
-                color = when {
-                    project.headlineAnimation == "NEON_FLASH" && lineFlash -> android.graphics.Color.CYAN
-                    project.headlineAnimation == "PULSE_GLOW" && lineFlash -> themeColor
-                    else -> android.graphics.Color.parseColor("#FFD54F")
-                }
-                strokeWidth = if (project.headlineAnimation != "NONE") 3.5f else 2.5f
-            }
-            canvas.drawLine(0f, headY, videoWidth.toFloat(), headY, goldLine)
-
-            val headText = Paint().apply {
-                color = android.graphics.Color.WHITE
-                textSize = (if (videoWidth <= 854) 22f else 30f) * headScale
-                isFakeBoldText = true
-                isAntiAlias = true
-            }
-            canvas.drawText(project.headline.take(45), headX + 18f, headY + (headH * 0.5f), headText)
-
-            if (project.subHeadline.isNotBlank()) {
-                val subText = Paint().apply {
-                    color = android.graphics.Color.parseColor("#FFCA28")
-                    textSize = (if (videoWidth <= 854) 14f else 19f) * headScale
+        // ================= 5. STICKERS ROW (previously missing in export!) =================
+        if (project.showStickers && project.activeStickers.isNotBlank()) {
+            val stickerDefs = mapOf(
+                "EXCLUSIVE" to ("विशेष ख़बर" to (goldColor to android.graphics.Color.BLACK)),
+                "BIG_BREAKING" to ("बड़ा खुलासा" to (android.graphics.Color.parseColor("#D50000") to android.graphics.Color.WHITE)),
+                "GROUND_ZERO" to ("ग्राउंड ज़ीरो" to (android.graphics.Color.parseColor("#0D47A1") to android.graphics.Color.WHITE)),
+                "VIRAL" to ("वायरल वीडियो" to (android.graphics.Color.parseColor("#E65100") to android.graphics.Color.WHITE)),
+                "WEATHER_ALERT" to ("मौसम अलर्ट" to (android.graphics.Color.parseColor("#00838F") to android.graphics.Color.WHITE))
+            )
+            val tags = project.activeStickers.split(",").mapNotNull { stickerDefs[it.trim()] }
+            if (tags.isNotEmpty()) {
+                var sx = margin + (project.stickersOffsetX * (w / 360f))
+                val sy = (topLeftBottomY + 4f) + (project.stickersOffsetY * (h / 640f))
+                val stH = 21f * unitScale
+                val stPaint = Paint().apply {
+                    textSize = 11f * unitScale
+                    isFakeBoldText = true
                     isAntiAlias = true
                 }
-                canvas.drawText(project.subHeadline.take(65), headX + 18f, headY + (headH * 0.86f), subText)
+                tags.forEach { (label, colors) ->
+                    val stW = stPaint.measureText(label) + 16f * unitScale
+                    if (sx + stW < w * 0.76f) {
+                        val r = RectF(sx, sy, sx + stW, sy + stH)
+                        canvas.drawRoundRect(r, 4f, 4f, Paint().apply { color = colors.first })
+                        canvas.drawRoundRect(
+                            r, 4f, 4f,
+                            Paint().apply { color = 0xCCFFFFFF.toInt(); style = Paint.Style.STROKE; strokeWidth = 1f }
+                        )
+                        stPaint.color = colors.second
+                        canvas.drawText(label, sx + 8f * unitScale, sy + stH * 0.72f, stPaint)
+                        sx += stW + 6f * unitScale
+                    }
+                }
             }
         }
 
-        // ================= 7. "ताज़ा अपडेट" TAG & ANIMATED SCROLLING TICKER =================
-        if (project.showTicker) {
-            val tickerScale = project.tickerScale.coerceIn(0.7f, 1.6f)
-            val tickerH = (if (videoWidth <= 854) 30f else 38f) * tickerScale
-            val baseTickerY = videoHeight - tickerH
-            val tickerY = baseTickerY + (project.tickerOffsetY * (videoHeight / 640f))
-            val tickerX = (project.tickerOffsetX * (videoWidth / 360f))
+        // ================= 6. ANIMATED SCROLLING TICKER (bottom or top) =================
+        var bottomReservedH = margin
+        if (project.showTicker && activeBreakingTicker.isNotBlank()) {
+            val tickerScale = project.tickerScale.coerceIn(0.7f, 1.5f)
+            val tickerH = 28f * unitScale * tickerScale
+            val tagHeight = 20f * unitScale * tickerScale
+            val baseTickerY = if (project.tickerPosition == "TOP") (tagHeight + margin) else (h - tickerH)
+            val tickerY = baseTickerY + (project.tickerOffsetY * (h / 640f))
+            val tickerX = (project.tickerOffsetX * (w / 360f))
 
-            // Tag placed ABOVE the running line (चलने वाली लाइन के ऊपर)
-            val tagHeight = (if (videoWidth <= 854) 22f else 28f) * tickerScale
+            // Slanted "ताज़ा अपडेट" Tag directly above the ticker bar
+            val cleanTag = project.tickerTagText.ifBlank { "ताज़ा अपडेट" }.take(20)
+            val tagTextPaint = Paint().apply {
+                textSize = 11.5f * unitScale * tickerScale
+                isFakeBoldText = true
+                isAntiAlias = true
+            }
+            val tagWidth = (tagTextPaint.measureText(cleanTag) + 34f * unitScale).coerceIn(110f, w * 0.55f)
             val tagY = tickerY - tagHeight
-            val tagWidth = (if (videoWidth <= 854) 150f else 195f) * tickerScale
             val tagCard = RectF(tickerX, tagY, tickerX + tagWidth, tickerY)
             val flashToggle = (frameIndex % 14) < 7
             val tagBg = Paint().apply {
                 shader = if (project.tickerAnimation == "FLASH_TAG" && flashToggle) {
-                    LinearGradient(
-                        tickerX, tagY, tickerX + tagWidth, tickerY,
-                        themeColor,
-                        android.graphics.Color.RED,
-                        Shader.TileMode.CLAMP
-                    )
+                    LinearGradient(tickerX, tagY, tickerX + tagWidth, tickerY, themeColor, android.graphics.Color.RED, Shader.TileMode.CLAMP)
                 } else {
                     LinearGradient(
                         tickerX, tagY, tickerX + tagWidth, tickerY,
-                        android.graphics.Color.parseColor("#FFD54F"),
+                        goldColor,
                         android.graphics.Color.parseColor("#FF8F00"),
                         Shader.TileMode.CLAMP
                     )
                 }
             }
-            canvas.drawRoundRect(tagCard, 5f, 5f, tagBg)
+            drawSlantedPlate(canvas, tagCard, 12f * unitScale, tagBg)
+            canvas.drawCircle(
+                tickerX + 12f * unitScale,
+                tagY + tagHeight / 2f,
+                3.6f * unitScale,
+                Paint().apply { color = android.graphics.Color.RED; isAntiAlias = true }
+            )
+            tagTextPaint.color = if (project.tickerAnimation == "FLASH_TAG" && flashToggle) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+            canvas.drawText(cleanTag, tickerX + 20f * unitScale, tagY + tagHeight * 0.72f, tagTextPaint)
 
-            val tagBorder = Paint().apply {
-                color = android.graphics.Color.WHITE
-                style = Paint.Style.STROKE
-                strokeWidth = 1.2f
-            }
-            canvas.drawRoundRect(tagCard, 5f, 5f, tagBorder)
-
-            val redDot = Paint().apply { color = android.graphics.Color.RED }
-            canvas.drawCircle(tickerX + 14f, tagY + (tagHeight / 2f), 4f, redDot)
-
-            val tagTextPaint = Paint().apply {
-                color = if (project.tickerAnimation == "FLASH_TAG" && flashToggle) android.graphics.Color.WHITE else android.graphics.Color.BLACK
-                textSize = (if (videoWidth <= 854) 13f else 16f) * tickerScale
-                isFakeBoldText = true
-                isAntiAlias = true
-            }
-            val cleanTag = project.tickerTagText.ifBlank { "ताज़ा अपडेट" }.take(18)
-            canvas.drawText(cleanTag, tickerX + 24f, tagY + (tagHeight * 0.72f), tagTextPaint)
-
-            // Running Ticker Line (चलने वाली लाइन) - Full Width
+            // Running Ticker Line (Full Width)
             val tickerBg = Paint().apply {
-                color = android.graphics.Color.parseColor("#0C1427")
+                shader = LinearGradient(
+                    0f, tickerY, 0f, tickerY + tickerH,
+                    android.graphics.Color.parseColor("#0A1329"),
+                    android.graphics.Color.parseColor("#050914"),
+                    Shader.TileMode.CLAMP
+                )
             }
-            canvas.drawRect(0f, tickerY, videoWidth.toFloat(), tickerY + tickerH, tickerBg)
+            canvas.drawRect(0f, tickerY, w, tickerY + tickerH, tickerBg)
 
             if (project.tickerAnimation == "BREAKING_SWEEP" || project.tickerAnimation == "WAVE_GLOW") {
                 val tPhase = (frameIndex % 28) / 28f
-                val sweepStart = -100f + (videoWidth + 200f) * tPhase
+                val sweepStart = -100f + (w + 200f) * tPhase
                 val tickerSweep = Paint().apply {
                     shader = LinearGradient(
                         sweepStart, tickerY, sweepStart + 120f, tickerY + tickerH,
                         intArrayOf(0x00FFFFFF, 0x38FFD54F, 0x00FFFFFF),
-                        null,
-                        Shader.TileMode.CLAMP
+                        null, Shader.TileMode.CLAMP
                     )
                 }
-                canvas.drawRect(0f, tickerY, videoWidth.toFloat(), tickerY + tickerH, tickerSweep)
+                canvas.drawRect(0f, tickerY, w, tickerY + tickerH, tickerSweep)
             }
 
             val tickerTopLine = Paint().apply {
-                color = if (project.tickerAnimation == "PULSE_BORDER" && flashToggle) themeColor else android.graphics.Color.parseColor("#FFD54F")
-                strokeWidth = if (project.tickerAnimation == "PULSE_BORDER") 2.6f else 1.8f
+                color = if (project.tickerAnimation == "PULSE_BORDER" && flashToggle) themeColor else goldColor
+                strokeWidth = if (project.tickerAnimation == "PULSE_BORDER") 3f else 2f
             }
-            canvas.drawLine(0f, tickerY, videoWidth.toFloat(), tickerY, tickerTopLine)
+            canvas.drawLine(0f, tickerY, w, tickerY, tickerTopLine)
 
-            // Moving Ticker Text (respects manual tickerSpeed)
             val textPaint = Paint().apply {
                 color = android.graphics.Color.WHITE
-                textSize = (if (videoWidth <= 854) 16f else 20f) * tickerScale
+                textSize = 14.5f * unitScale * tickerScale
                 isFakeBoldText = true
                 isAntiAlias = true
             }
-            val tickerFull = "${project.tickerText}      ★      ${project.channelName}      ★      ${project.helplineNumber}"
-            val textWidth = textPaint.measureText(tickerFull)
-            val baseSpeed = if (videoWidth <= 854) 6.5f else 8f
-            val speed = baseSpeed * project.tickerSpeed.coerceIn(0.4f, 2.5f)
-            val scrollOffset = (frameIndex * speed) % (textWidth + videoWidth)
-            val xPos = (videoWidth - scrollOffset)
+            val sep = "   ★   "
+            val parts = listOf(activeBreakingTicker.trim(), project.channelName.trim(), project.helplineNumber.trim())
+                .filter { it.isNotBlank() }
+            val tickerUnit = parts.joinToString(sep) + sep
+            val unitWidth = textPaint.measureText(tickerUnit).coerceAtLeast(200f)
+            val elapsedSec = frameIndex.toFloat() / frameRate.coerceAtLeast(1)
+            val pxPerSec = (w * 0.16f) * project.tickerSpeed.coerceIn(0.4f, 2.5f)
+            val scrollShift = (elapsedSec * pxPerSec) % unitWidth
 
-            canvas.drawText(tickerFull, xPos, tickerY + (tickerH * 0.7f), textPaint)
+            canvas.save()
+            canvas.clipRect(0f, tickerY, w, tickerY + tickerH)
+            var drawX = -scrollShift
+            while (drawX < w) {
+                canvas.drawText(tickerUnit, drawX, tickerY + tickerH * 0.70f, textPaint)
+                drawX += unitWidth
+            }
+            canvas.restore()
+
+            if (project.tickerPosition != "TOP") {
+                bottomReservedH = tickerH + tagHeight + 4f * unitScale
+            }
+        }
+
+        // ================= 7. MAIN HEADLINE PLATE (Multi-Breaking Rotation + 6 Effects + Ribbon) =================
+        var reporterAnchorBottomY = h - bottomReservedH
+        if (project.showHeadline && activeBreakingHeadline.isNotBlank()) {
+            val headScale = project.headlineScale.coerceIn(0.7f, 1.5f)
+            val padH = 14f * unitScale
+            val padV = 7f * unitScale
+            val headlineTextPaint = TextPaint().apply {
+                color = android.graphics.Color.WHITE
+                textSize = 18.5f * unitScale * headScale
+                isFakeBoldText = true
+                isAntiAlias = true
+            }
+            val availTextW = (w - padH * 2f - 10f * unitScale).toInt().coerceAtLeast(120)
+            val headlineLayout = StaticLayout.Builder
+                .obtain(activeBreakingHeadline.trim(), 0, activeBreakingHeadline.trim().length, headlineTextPaint, availTextW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .setLineSpacing(2f, 1.05f)
+                .build()
+
+            val hasSub = activeBreakingSub.isNotBlank()
+            val subSize = 12.5f * unitScale * headScale
+            val subH = if (hasSub) subSize + 6f * unitScale else 0f
+            val headBoxH = headlineLayout.height + subH + padV * 2f
+            val ribbonH = 22f * unitScale * headScale
+
+            val baseHeadY = when (project.headlinePosition) {
+                "TOP" -> topLeftBottomY + ribbonH + 6f * unitScale
+                "CENTER" -> (h - headBoxH) * 0.5f
+                else -> h - bottomReservedH - headBoxH
+            }
+            val bp = breakingState.transitionProgress.coerceIn(0f, 1f)
+            val bInv = 1f - bp
+            val inFx = breakingState.isInTransition
+            val bStyle = project.breakingEffectStyle
+            val fxSlideX = when {
+                inFx && bStyle == "SLIDE_FLASH" -> bInv * (w * 0.22f)
+                inFx && bStyle == "NEON_STRIP_WIPE" -> -bInv * (w * 0.16f)
+                else -> 0f
+            }
+            val fxScaleX = when {
+                inFx && bStyle == "STAMP_SLAM" -> 1f + bInv * 0.20f
+                inFx && bStyle == "ZOOM_BURST_ALERT" -> 0.85f + bp * 0.15f + (if (bp < 0.7f) 0.05f else 0f)
+                else -> 1f
+            }
+            val fxScaleY = when {
+                inFx && bStyle == "FLIP_TICKER" -> kotlin.math.abs(bp * 2f - 1f).coerceIn(0.18f, 1f)
+                else -> fxScaleX
+            }
+
+            val headY = baseHeadY + (project.headlineOffsetY * (h / 640f))
+            val headX = (project.headlineOffsetX * (w / 360f)) + fxSlideX
+            val boxLeft = if (project.headlinePosition == "CENTER") headX + margin else headX
+            val boxRight = if (project.headlinePosition == "CENTER") w - margin + headX else w + headX
+            val pivotX = (boxLeft + boxRight) * 0.5f
+            val pivotY = headY + headBoxH * 0.5f
+
+            canvas.save()
+            if (fxScaleX != 1f || fxScaleY != 1f) {
+                canvas.scale(fxScaleX, fxScaleY, pivotX, pivotY)
+            }
+
+            val sirenCol = if (breakingState.sirenPhaseA) {
+                android.graphics.Color.parseColor("#FF1744")
+            } else {
+                android.graphics.Color.parseColor("#00B0FF")
+            }
+
+            // Category Ribbon above headline plate
+            val catStr = activeBreakingCat.ifBlank { "ब्रेकिंग न्यूज़" }.uppercase()
+            val catPaint = Paint().apply {
+                color = goldColor
+                textSize = 12.5f * unitScale * headScale
+                isFakeBoldText = true
+                isAntiAlias = true
+            }
+            val ribbonW = (catPaint.measureText(catStr) + 42f * unitScale).coerceIn(130f, w * 0.65f)
+            val ribbonY = headY - ribbonH
+            val ribbonRect = RectF(boxLeft, ribbonY, boxLeft + ribbonW, headY)
+            drawSlantedPlate(
+                canvas,
+                ribbonRect,
+                14f * unitScale,
+                Paint().apply {
+                    shader = LinearGradient(
+                        boxLeft, ribbonY, boxLeft + ribbonW, headY,
+                        if (bStyle == "SIREN_PULSE" && inFx) sirenCol else themeColor,
+                        android.graphics.Color.parseColor("#8E0000"),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+            )
+            canvas.drawCircle(
+                boxLeft + 12f * unitScale,
+                ribbonY + ribbonH / 2f,
+                3.6f * unitScale,
+                Paint().apply {
+                    color = if (bStyle == "SIREN_PULSE") sirenCol else goldColor
+                    isAntiAlias = true
+                }
+            )
+            canvas.drawText(catStr, boxLeft + 21f * unitScale, ribbonY + ribbonH * 0.72f, catPaint)
+
+            if (activeBreakingIdxBadge != null) {
+                val idxTextPaint = Paint().apply {
+                    color = if (inFx) android.graphics.Color.BLACK else goldColor
+                    textSize = 11f * unitScale * headScale
+                    isFakeBoldText = true
+                    isAntiAlias = true
+                }
+                val idxW = idxTextPaint.measureText(activeBreakingIdxBadge) + 20f * unitScale
+                val idxRect = RectF(boxLeft + ribbonW + 4f * unitScale, ribbonY, boxLeft + ribbonW + 4f * unitScale + idxW, headY)
+                drawSlantedPlate(
+                    canvas,
+                    idxRect,
+                    10f * unitScale,
+                    Paint().apply { color = if (inFx) goldColor else darkNavy }
+                )
+                canvas.drawText(activeBreakingIdxBadge, idxRect.left + 8f * unitScale, ribbonY + ribbonH * 0.72f, idxTextPaint)
+            }
+
+            // Main Headline Glass Plate
+            val headRect = RectF(boxLeft, headY, boxRight, headY + headBoxH)
+            canvas.drawRect(
+                headRect,
+                Paint().apply {
+                    shader = LinearGradient(
+                        0f, headY, 0f, headY + headBoxH,
+                        android.graphics.Color.parseColor("#F00A1224"),
+                        android.graphics.Color.parseColor("#F7131D33"),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+            )
+            // Left crimson accent bar
+            canvas.drawRect(boxLeft, headY, boxLeft + 6f * unitScale, headY + headBoxH, Paint().apply { color = themeColor })
+
+            val headPhase = (frameIndex % 36) / 36f
+            if (inFx && bStyle == "SLIDE_FLASH") {
+                val flashAlpha = (bInv * 95f).toInt().coerceIn(0, 95)
+                canvas.drawRect(headRect, Paint().apply { color = (flashAlpha shl 24) or 0x00FFFFFF })
+            } else if (inFx && bStyle == "NEON_STRIP_WIPE") {
+                val wipeX = boxLeft + (boxRight - boxLeft) * bp
+                val wipePaint = Paint().apply {
+                    shader = LinearGradient(
+                        wipeX - 70f, headY, wipeX + 70f, headY + headBoxH,
+                        intArrayOf(0x0000E5FF, 0x8000E5FF.toInt(), 0x0000E5FF),
+                        null, Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawRect(headRect, wipePaint)
+            } else if (inFx && bStyle == "ZOOM_BURST_ALERT") {
+                val burstAlpha = (bInv * 90f).toInt().coerceIn(0, 90)
+                canvas.drawRect(headRect, Paint().apply { color = (burstAlpha shl 24) or 0x00E53935 })
+            } else if (project.headlineAnimation == "SHINE_SWEEP" || project.headlineAnimation == "SLIDE_REVEAL") {
+                val sweepStart = -120f + (w + 240f) * headPhase
+                val sweepPaint = Paint().apply {
+                    shader = LinearGradient(
+                        sweepStart, headY, sweepStart + 140f, headY + headBoxH,
+                        intArrayOf(0x00FFFFFF, 0x3DFFCA28, 0x00FFFFFF),
+                        null, Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawRect(headRect, sweepPaint)
+            }
+
+            val lineFlash = (frameIndex % 16) < 8
+            val topRulePaint = Paint().apply {
+                color = when {
+                    bStyle == "SIREN_PULSE" -> sirenCol
+                    inFx && bStyle == "STAMP_SLAM" -> android.graphics.Color.WHITE
+                    project.headlineAnimation == "NEON_FLASH" && lineFlash -> android.graphics.Color.CYAN
+                    project.headlineAnimation == "PULSE_GLOW" && lineFlash -> themeColor
+                    else -> goldColor
+                }
+                strokeWidth = if (bStyle == "SIREN_PULSE" || inFx || project.headlineAnimation != "NONE") 3.5f else 2f
+            }
+            canvas.drawLine(boxLeft, headY, boxRight, headY, topRulePaint)
+
+            canvas.save()
+            canvas.translate(boxLeft + padH + 6f * unitScale, headY + padV)
+            headlineLayout.draw(canvas)
+            canvas.restore()
+
+            if (hasSub) {
+                val subPaint = TextPaint().apply {
+                    color = android.graphics.Color.parseColor("#FFCA28")
+                    textSize = subSize
+                    isFakeBoldText = true
+                    isAntiAlias = true
+                }
+                val clippedSub = TextUtils.ellipsize(activeBreakingSub.trim(), subPaint, availTextW.toFloat(), TextUtils.TruncateAt.END).toString()
+                canvas.drawText(
+                    clippedSub,
+                    boxLeft + padH + 6f * unitScale,
+                    headY + padV + headlineLayout.height + subSize + 2f,
+                    subPaint
+                )
+            }
+
+            canvas.restore()
+
+            if (project.headlinePosition == "BOTTOM") {
+                reporterAnchorBottomY = ribbonY - 6f * unitScale
+            }
+        }
+
+        // ================= 8. REPORTER LOWER THIRD (cleanly docked above Headline, never overlapping) =================
+        if (project.showReporterCard && project.reporterName.isNotBlank() && project.headlinePosition != "CENTER") {
+            val repScale = project.reporterScale.coerceIn(0.7f, 1.5f)
+            val namePaint = Paint().apply {
+                color = android.graphics.Color.WHITE
+                textSize = 14f * unitScale * repScale
+                isFakeBoldText = true
+                isAntiAlias = true
+            }
+            val subStr = buildString {
+                if (project.reporterRole.isNotBlank()) append(project.reporterRole.trim())
+                if (project.reporterRole.isNotBlank() && project.location.isNotBlank()) append(" • ")
+                if (project.location.isNotBlank()) append(project.location.trim())
+            }
+            val rolePaint = Paint().apply {
+                color = goldColor
+                textSize = 11f * unitScale * repScale
+                isFakeBoldText = true
+                isAntiAlias = true
+            }
+            val textW = maxOf(namePaint.measureText(project.reporterName), rolePaint.measureText(subStr))
+            val repW = (textW + 58f * unitScale * repScale).coerceIn(190f * unitScale, w * 0.72f)
+            val repH = 42f * unitScale * repScale
+            val baseRepY = reporterAnchorBottomY - repH
+            val baseRepX = if (project.reporterPosition == "BOTTOM_RIGHT") (w - repW - margin) else margin
+
+            val repX = baseRepX + (project.reporterOffsetX * (w / 360f))
+            val repY = baseRepY + (project.reporterOffsetY * (h / 640f))
+
+            val repCard = RectF(repX, repY, repX + repW, repY + repH)
+            drawSlantedPlate(
+                canvas,
+                repCard,
+                10f * unitScale,
+                Paint().apply {
+                    shader = LinearGradient(
+                        repX, repY, repX + repW, repY,
+                        darkNavy,
+                        android.graphics.Color.parseColor("#E61E293B"),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+            )
+            // Crimson accent bar + gold top border
+            canvas.drawRect(repX, repY, repX + 6f * unitScale, repY + repH, Paint().apply { color = themeColor })
+            canvas.drawLine(repX, repY, repX + repW, repY, Paint().apply { color = goldColor; strokeWidth = 1.6f })
+
+            // Mic icon circle
+            val micCx = repX + 20f * unitScale * repScale
+            val micCy = repY + repH / 2f
+            canvas.drawCircle(micCx, micCy, 10f * unitScale * repScale, Paint().apply { color = themeColor; isAntiAlias = true })
+            canvas.drawCircle(micCx, micCy - 2f, 3.5f * unitScale * repScale, Paint().apply { color = android.graphics.Color.WHITE; isAntiAlias = true })
+
+            canvas.drawText(project.reporterName.take(26), repX + 36f * unitScale * repScale, repY + repH * 0.48f, namePaint)
+            if (subStr.isNotEmpty()) {
+                canvas.drawText(subStr.take(36), repX + 36f * unitScale * repScale, repY + repH * 0.84f, rolePaint)
+            }
         }
     }
 

@@ -435,6 +435,288 @@ class ExampleRobolectricTest {
         assertTrue(htmlText.contains("btnSaveProjectLocal"))
         assertTrue(htmlText.contains("btnToggleDraw"))
         assertTrue(htmlText.contains("btnAddKeyframe"))
+        assertTrue(htmlText.contains("video/webm;codecs=vp8"))
+    }
+
+    @Test
+    fun `short and medium clip export profiles enforce smooth frame rates without frame skipping`() {
+        val fastShort = com.example.util.NewsVideoCompositor.resolveAdaptiveExportProfile(
+            trimmedDurationMs = 30_000L,
+            isFast = true,
+            requestedFps = 30,
+            videoWidth = 1280,
+            videoHeight = 720
+        )
+        assertTrue("Expected smooth FPS >= 24 for short fast export, got ${fastShort.frameRate}", fastShort.frameRate >= 24)
+        assertEquals(0L, fastShort.minSampleStepUs)
+        assertEquals(1, fastShort.iFrameIntervalSec)
+
+        val stdShort = com.example.util.NewsVideoCompositor.resolveAdaptiveExportProfile(
+            trimmedDurationMs = 120_000L,
+            isFast = false,
+            requestedFps = 30,
+            videoWidth = 1280,
+            videoHeight = 720
+        )
+        assertEquals(30, stdShort.frameRate)
+        assertEquals(0L, stdShort.minSampleStepUs)
+        assertEquals(1, stdShort.iFrameIntervalSec)
+    }
+
+    @Test
+    fun `video-in-video photo-in-video and voice layers add edit and delete cleanly`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.example.viewmodel.NewsStudioViewModel(app)
+
+        // 1. Video-in-Video (PIP / Split) Add, Volume, Delete
+        val pipUri = android.net.Uri.parse("content://media/external/video/pip_clip.mp4")
+        vm.setSecondaryVideoLayer(pipUri)
+        assertEquals(pipUri.toString(), vm.currentProject.value.secondaryMediaUri)
+        assertEquals("PIP_CORNER", vm.currentProject.value.layoutMode)
+        assertEquals("PIP_VIDEO", vm.selectedTrack.value)
+
+        vm.updateSecondaryMediaVolume(0.45f)
+        assertEquals(0.45f, vm.currentProject.value.secondaryMediaVolume, 0.001f)
+
+        vm.clearSecondaryMedia()
+        assertEquals(null, vm.currentProject.value.secondaryMediaUri)
+        assertEquals("FULLSCREEN", vm.currentProject.value.layoutMode)
+
+        // 2. Photo-on-Video Overlay Layer Add, Drag, Resize/Opacity, Delete
+        val photoUri = android.net.Uri.parse("content://media/external/images/news_photo.png")
+        vm.setPhotoOverlayUri(photoUri)
+        assertEquals(photoUri.toString(), vm.currentProject.value.photoOverlayUri)
+        assertEquals("PHOTO_LAYER", vm.selectedTrack.value)
+
+        vm.applyElementDragDelta("PHOTO_OVERLAY", 30f, -15f)
+        assertEquals(30f, vm.currentProject.value.photoOverlayOffsetX, 0.01f)
+        assertEquals(-15f, vm.currentProject.value.photoOverlayOffsetY, 0.01f)
+
+        vm.updatePhotoOverlayStyle(scale = 1.4f, opacity = 0.75f)
+        assertEquals(1.4f, vm.currentProject.value.photoOverlayScale, 0.001f)
+        assertEquals(0.75f, vm.currentProject.value.photoOverlayOpacity, 0.001f)
+
+        vm.clearPhotoOverlay()
+        assertEquals(null, vm.currentProject.value.photoOverlayUri)
+        assertEquals(0f, vm.currentProject.value.photoOverlayOffsetX, 0.01f)
+
+        // 3. Voice Audio Layer Add, Volume, Delete
+        val voiceUri = android.net.Uri.parse("file:///cache/hk_voiceover.m4a")
+        vm.setVoiceLayerUri(voiceUri)
+        assertEquals(voiceUri.toString(), vm.currentProject.value.voiceLayerUri)
+        assertEquals("VOICE_LAYER", vm.selectedTrack.value)
+
+        vm.updateVoiceLayerVolume(1.25f)
+        assertEquals(1.25f, vm.currentProject.value.voiceLayerVolume, 0.001f)
+
+        vm.clearVoiceLayer()
+        assertEquals(null, vm.currentProject.value.voiceLayerUri)
+    }
+
+    @Test
+    fun `deleteCurrentLayer, loadProject sync, and pc studio multi-layer controls work properly`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.example.viewmodel.NewsStudioViewModel(app)
+
+        // Delete active PIP_VIDEO via deleteCurrentLayer
+        vm.setSecondaryVideoLayer(android.net.Uri.parse("content://video/2"))
+        vm.setSelectedTrack("PIP_VIDEO")
+        vm.deleteCurrentLayer()
+        assertEquals(null, vm.currentProject.value.secondaryMediaUri)
+        assertEquals("FULLSCREEN", vm.currentProject.value.layoutMode)
+
+        // Delete active PHOTO_LAYER via deleteCurrentLayer
+        vm.setPhotoOverlayUri(android.net.Uri.parse("content://photo/2"))
+        vm.setSelectedTrack("PHOTO_LAYER")
+        vm.deleteCurrentLayer()
+        assertEquals(null, vm.currentProject.value.photoOverlayUri)
+
+        // Delete active VOICE_LAYER via deleteCurrentLayer
+        vm.setVoiceLayerUri(android.net.Uri.parse("file:///cache/v2.m4a"))
+        vm.setSelectedTrack("VOICE_LAYER")
+        vm.deleteCurrentLayer()
+        assertEquals(null, vm.currentProject.value.voiceLayerUri)
+
+        // Delete MAIN_VIDEO resets customMediaUri + backgroundSource
+        vm.setCustomMediaUri(android.net.Uri.parse("content://video/main"))
+        vm.setSelectedTrack("MAIN_VIDEO")
+        vm.deleteCurrentLayer()
+        assertEquals(null, vm.customMediaUri.value)
+        assertEquals(com.example.viewmodel.BackgroundSource.VIRTUAL_STUDIO, vm.backgroundSource.value)
+
+        // loadProject restores primary & secondary URIs cleanly
+        val saved = NewsProject(
+            id = 42,
+            title = "सेव्ड प्रोजेक्ट",
+            headline = "बड़ी ख़बर लाइव",
+            tickerText = "पल-पल की अपडेट",
+            mediaUri = "content://video/saved_main.mp4",
+            secondaryMediaUri = "content://video/saved_pip.mp4",
+            photoOverlayUri = "content://image/saved_pic.jpg",
+            voiceLayerUri = "file:///cache/saved_voice.m4a"
+        )
+        vm.loadProject(saved)
+        assertEquals("content://video/saved_main.mp4", vm.customMediaUri.value?.toString())
+        assertEquals("content://video/saved_pip.mp4", vm.secondaryMediaUri.value?.toString())
+        assertEquals(com.example.viewmodel.BackgroundSource.GALLERY_MEDIA, vm.backgroundSource.value)
+        assertEquals("content://image/saved_pic.jpg", vm.currentProject.value.photoOverlayUri)
+        assertEquals("file:///cache/saved_voice.m4a", vm.currentProject.value.voiceLayerUri)
+
+        // Verify PC Studio HTML also exposes all new multi-layer Add & Delete controls
+        val htmlText = app.assets.open("HK_NEWS_PC_Studio.html").bufferedReader().use { it.readText() }
+        assertTrue(htmlText.contains("photoOverlayInput"))
+        assertTrue(htmlText.contains("btnDeletePhotoOverlay"))
+        assertTrue(htmlText.contains("voiceAudioInput"))
+        assertTrue(htmlText.contains("btnRecordVoiceLayer"))
+        assertTrue(htmlText.contains("btnDeleteVoiceLayer"))
+        assertTrue(htmlText.contains("btnDeleteSecondaryMedia"))
+        assertTrue(htmlText.contains("btnDeletePrimaryMedia"))
+    }
+
+    @Test
+    fun `multiple breaking news queue rotation effects and transition windows work deterministically`() {
+        val items = listOf(
+            com.example.data.model.BreakingNewsItem(
+                id = "1",
+                category = "ब्रेकिंग 1",
+                headline = "पहली बड़ी ख़बर: राजधानी में कैबिनेट बैठक",
+                subHeadline = "अहम फैसलों पर लगी मुहर",
+                tickerText = "पहली ख़बर की पट्टी"
+            ),
+            com.example.data.model.BreakingNewsItem(
+                id = "2",
+                category = "ब्रेकिंग 2",
+                headline = "दूसरी बड़ी ख़बर: भारी बारिश का अलर्ट",
+                subHeadline = "प्रशासन ने जारी की चेतावनी",
+                tickerText = "दूसरी ख़बर की पट्टी"
+            ),
+            com.example.data.model.BreakingNewsItem(
+                id = "3",
+                category = "ब्रेकिंग 3",
+                headline = "तीसरी बड़ी ख़बर: टीम इंडिया की शानदार जीत",
+                subHeadline = "रोमांचक मुकाबले में दर्ज की जीत",
+                tickerText = "तीसरी ख़बर की पट्टी"
+            )
+        )
+        val json = com.example.data.model.BreakingNewsManager.serializeItems(items)
+        val parsed = com.example.data.model.BreakingNewsManager.parseItems(json)
+        assertEquals(3, parsed.size)
+        assertEquals("दूसरी बड़ी ख़बर: भारी बारिश का अलर्ट", parsed[1].headline)
+
+        val proj = NewsProject(
+            title = "मल्टी ब्रेकिंग टेस्ट",
+            headline = "मुख्य",
+            tickerText = "मुख्य पट्टी",
+            multiBreakingEnabled = true,
+            multiBreakingListJson = json,
+            multiBreakingIntervalSec = 5,
+            multiBreakingActiveIndex = 1,
+            breakingEffectStyle = "SIREN_PULSE"
+        )
+
+        // Playing at t=200ms -> slot 0, inside 750ms transition window
+        val s0 = com.example.data.model.BreakingNewsManager.resolveFrameState(proj, elapsedMs = 200L, isPlaying = true)
+        assertEquals(0, s0.activeIndex)
+        assertEquals(3, s0.totalCount)
+        assertTrue(s0.isInTransition)
+        assertEquals("पहली बड़ी ख़बर: राजधानी में कैबिनेट बैठक", s0.item.headline)
+
+        // Playing at t=5200ms -> slot 1, inside transition window
+        val s1 = com.example.data.model.BreakingNewsManager.resolveFrameState(proj, elapsedMs = 5200L, isPlaying = true)
+        assertEquals(1, s1.activeIndex)
+        assertTrue(s1.isInTransition)
+
+        // Playing at t=11500ms -> slot 2, past 750ms transition window
+        val s2 = com.example.data.model.BreakingNewsManager.resolveFrameState(proj, elapsedMs = 11500L, isPlaying = true)
+        assertEquals(2, s2.activeIndex)
+        assertEquals(false, s2.isInTransition)
+        assertEquals(1f, s2.transitionProgress, 0.001f)
+
+        // Paused keeps manual multiBreakingActiveIndex (1)
+        val paused = com.example.data.model.BreakingNewsManager.resolveFrameState(proj, elapsedMs = 11500L, isPlaying = false)
+        assertEquals(1, paused.activeIndex)
+        assertEquals(false, paused.isInTransition)
+    }
+
+    @Test
+    fun `viewmodel multi-breaking management, audit fixes, and pc studio parity work cleanly`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.example.viewmodel.NewsStudioViewModel(app)
+
+        // Enable & add multiple breaking items
+        vm.toggleMultiBreakingEnabled(true)
+        assertTrue(vm.currentProject.value.multiBreakingEnabled)
+
+        vm.addBreakingNewsItem(
+            category = "एक्सक्लूसिव",
+            headline = "नई ब्रेकिंग ख़बर 2",
+            subHeadline = "उप-शीर्षक 2",
+            tickerText = "टिकर 2"
+        )
+        vm.addBreakingNewsItem(
+            category = "ताज़ा अलर्ट",
+            headline = "नई ब्रेकिंग ख़बर 3",
+            subHeadline = "उप-शीर्षक 3",
+            tickerText = "टिकर 3"
+        )
+
+        val queue = com.example.data.model.BreakingNewsManager.parseItems(vm.currentProject.value.multiBreakingListJson)
+        assertTrue(queue.size >= 3)
+
+        // Move item up & update active item
+        val lastIdx = queue.lastIndex
+        vm.moveBreakingNewsItem(lastIdx, moveUp = true)
+        assertEquals(lastIdx - 1, vm.currentProject.value.multiBreakingActiveIndex)
+
+        vm.updateBreakingNewsItem(
+            index = lastIdx - 1,
+            category = "अपडेटेड",
+            headline = "संपादित ब्रेकिंग ख़बर",
+            subHeadline = "नया विवरण",
+            tickerText = "नया टिकर"
+        )
+        assertEquals("संपादित ब्रेकिंग ख़बर", vm.currentProject.value.headline)
+
+        // Effect style, interval clamping & siren toggle
+        vm.setMultiBreakingIntervalSec(120)
+        assertEquals(60, vm.currentProject.value.multiBreakingIntervalSec)
+        vm.setBreakingEffectStyle("ZOOM_BURST_ALERT")
+        assertEquals("ZOOM_BURST_ALERT", vm.currentProject.value.breakingEffectStyle)
+        vm.toggleBreakingSirenFlashOnSwitch(false)
+        assertEquals(false, vm.currentProject.value.breakingSirenFlashOnSwitch)
+
+        // Audit fix 1: duplicateCurrentLayer syncs secondaryMediaUri for MAIN_VIDEO
+        val mainVideoUri = android.net.Uri.parse("content://media/external/video/main_clip.mp4")
+        vm.setCustomMediaUri(mainVideoUri)
+        vm.setSelectedTrack("MAIN_VIDEO")
+        vm.duplicateCurrentLayer()
+        assertEquals(mainVideoUri.toString(), vm.currentProject.value.secondaryMediaUri)
+        assertEquals(mainVideoUri.toString(), vm.secondaryMediaUri.value?.toString())
+
+        // Audit fix 2: addKeyframe + clearKeyframe
+        vm.addKeyframe(timeMs = 2500L, scale = 1.35f, opacity = 0.8f)
+        assertTrue(vm.currentProject.value.keyframeEnabled)
+        vm.clearKeyframe()
+        assertEquals(false, vm.currentProject.value.keyframeEnabled)
+        assertEquals("", vm.currentProject.value.keyframeData)
+
+        // Audit fix 3: onCameraRecordingError reports clean error state
+        vm.onCameraRecordingError("Camera busy")
+        assertTrue(vm.userMessage.value?.contains("Camera busy") == true)
+
+        // PC Studio HTML parity check for multi-breaking queue & all 7 effects
+        val htmlText = app.assets.open("HK_NEWS_PC_Studio.html").bufferedReader().use { it.readText() }
+        assertTrue(htmlText.contains("multiBreakingEnabled"))
+        assertTrue(htmlText.contains("breakingEffectStyle"))
+        assertTrue(htmlText.contains("multiBreakingIntervalSec"))
+        assertTrue(htmlText.contains("breakingQueue"))
+        assertTrue(htmlText.contains("SLIDE_FLASH"))
+        assertTrue(htmlText.contains("STAMP_SLAM"))
+        assertTrue(htmlText.contains("SIREN_PULSE"))
+        assertTrue(htmlText.contains("FLIP_TICKER"))
+        assertTrue(htmlText.contains("ZOOM_BURST_ALERT"))
+        assertTrue(htmlText.contains("NEON_STRIP_WIPE"))
     }
 }
+
 

@@ -243,9 +243,48 @@ object NewsAudioEffects {
 
     @Volatile
     private var ttsEngine: android.speech.tts.TextToSpeech? = null
+    @Volatile
+    private var ttsReady: Boolean = false
+    @Volatile
+    private var pendingSpeech: Triple<String, String, Float>? = null
+
+    private fun configureTtsLanguage(tts: android.speech.tts.TextToSpeech) {
+        try {
+            val hiLocale = java.util.Locale("hi", "IN")
+            val avail = tts.isLanguageAvailable(hiLocale)
+            if (avail >= android.speech.tts.TextToSpeech.LANG_AVAILABLE) {
+                tts.language = hiLocale
+            } else {
+                val defAvail = tts.isLanguageAvailable(java.util.Locale.getDefault())
+                if (defAvail >= android.speech.tts.TextToSpeech.LANG_AVAILABLE) {
+                    tts.language = java.util.Locale.getDefault()
+                } else {
+                    tts.language = java.util.Locale.US
+                }
+            }
+            tts.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        } catch (_: Exception) {}
+    }
+
+    private fun resolveSpeechRate(effectId: String): Float {
+        return when (effectId) {
+            "CHATGPT_BREEZE", "CHATGPT_SKY" -> 1.04f
+            "CHATGPT_COVE", "CHATGPT_SOL", "SLOW_CINEMA" -> 0.92f
+            "CHATGPT_EMBER" -> 1.10f
+            "CHATGPT_JUNIPER" -> 1.06f
+            "CHIPMUNK" -> 1.25f
+            else -> 1.0f
+        }
+    }
 
     /**
      * Speaks the Hindi news headline / script aloud using the selected ChatGPT / Voice FX pitch and cadence.
+     * Safely queues speech if TTS is still initializing so first tap always speaks cleanly.
      */
     fun speakTextWithVoiceEffect(
         context: android.content.Context,
@@ -256,32 +295,41 @@ object NewsAudioEffects {
         val cleanText = text.trim().ifEmpty { "नमस्कार, आप देख रहे हैं एच के न्यूज़ बुलेटिन।" }
         try {
             val effPitch = pitch.coerceIn(0.55f, 1.8f)
-            val rate = when (effectId) {
-                "CHATGPT_BREEZE", "CHATGPT_SKY" -> 1.04f
-                "CHATGPT_COVE", "CHATGPT_SOL", "SLOW_CINEMA" -> 0.92f
-                "CHATGPT_EMBER" -> 1.10f
-                "CHATGPT_JUNIPER" -> 1.06f
-                "CHIPMUNK" -> 1.25f
-                else -> 1.0f
-            }
+            val rate = resolveSpeechRate(effectId)
             val existing = ttsEngine
-            if (existing != null) {
-                existing.language = java.util.Locale("hi", "IN")
+            if (existing != null && ttsReady) {
+                configureTtsLanguage(existing)
                 existing.setPitch(effPitch)
                 existing.setSpeechRate(rate)
                 existing.speak(cleanText, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "hk_voice_fx")
                 return
             }
+            pendingSpeech = Triple(cleanText, effectId, effPitch)
+            if (existing != null) return
+
             val appCtx = context.applicationContext
             var created: android.speech.tts.TextToSpeech? = null
             created = android.speech.tts.TextToSpeech(appCtx) { status ->
                 if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    val req = pendingSpeech
+                    pendingSpeech = null
+                    val speakText = req?.first ?: cleanText
+                    val speakEff = req?.second ?: effectId
+                    val speakPitch = req?.third ?: effPitch
                     try {
-                        created?.language = java.util.Locale("hi", "IN")
-                        created?.setPitch(effPitch)
-                        created?.setSpeechRate(rate)
-                        created?.speak(cleanText, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "hk_voice_fx")
-                    } catch (_: Exception) {}
+                        created?.let { tts ->
+                            configureTtsLanguage(tts)
+                            tts.setPitch(speakPitch)
+                            tts.setSpeechRate(resolveSpeechRate(speakEff))
+                            tts.speak(speakText, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "hk_voice_fx")
+                        }
+                    } catch (_: Exception) {
+                        playVoiceEffectPreview(speakEff, speakPitch)
+                    }
+                } else {
+                    ttsReady = false
+                    playVoiceEffectPreview(effectId, effPitch)
                 }
             }
             ttsEngine = created
@@ -290,6 +338,77 @@ object NewsAudioEffects {
             playVoiceEffectPreview(effectId, pitch)
         }
     }
+
+    fun stopSpeech() {
+        pendingSpeech = null
+        try {
+            ttsEngine?.stop()
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Synthesizes spoken Hindi news voiceover to a PCM WAV file so Virtual Studio / Photo exports
+     * can embed real ChatGPT AI anchor audio directly inside the saved MP4 video.
+     */
+    suspend fun synthesizeVoiceoverWav(
+        context: android.content.Context,
+        text: String,
+        effectId: String,
+        pitch: Float,
+        outFile: java.io.File
+    ): Boolean = kotlinx.coroutines.withTimeoutOrNull(7_000L) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return@withTimeoutOrNull false
+        kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            var localTts: android.speech.tts.TextToSpeech? = null
+            try {
+                val utteranceId = "hk_export_tts_${System.currentTimeMillis()}"
+                localTts = android.speech.tts.TextToSpeech(context.applicationContext) { status ->
+                    if (status != android.speech.tts.TextToSpeech.SUCCESS) {
+                        try { localTts?.shutdown() } catch (_: Exception) {}
+                        if (cont.isActive) cont.resumeWith(Result.success(false))
+                        return@TextToSpeech
+                    }
+                    try {
+                        localTts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                            override fun onStart(id: String?) {}
+                            override fun onDone(id: String?) {
+                                try { localTts?.shutdown() } catch (_: Exception) {}
+                                if (cont.isActive) {
+                                    cont.resumeWith(Result.success(outFile.exists() && outFile.length() > 1024L))
+                                }
+                            }
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(id: String?) {
+                                try { localTts?.shutdown() } catch (_: Exception) {}
+                                if (cont.isActive) cont.resumeWith(Result.success(false))
+                            }
+                        })
+                        localTts?.let { tts ->
+                            configureTtsLanguage(tts)
+                            tts.setPitch(pitch.coerceIn(0.55f, 1.8f))
+                            tts.setSpeechRate(resolveSpeechRate(effectId))
+                            val params = android.os.Bundle()
+                            val res = tts.synthesizeToFile(cleanText, params, outFile, utteranceId)
+                            if (res != android.speech.tts.TextToSpeech.SUCCESS) {
+                                try { tts.shutdown() } catch (_: Exception) {}
+                                if (cont.isActive) cont.resumeWith(Result.success(false))
+                            }
+                        }
+                    } catch (_: Exception) {
+                        try { localTts?.shutdown() } catch (_: Exception) {}
+                        if (cont.isActive) cont.resumeWith(Result.success(false))
+                    }
+                }
+                cont.invokeOnCancellation {
+                    try { localTts?.shutdown() } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {
+                try { localTts?.shutdown() } catch (_: Exception) {}
+                if (cont.isActive) cont.resumeWith(Result.success(false))
+            }
+        }
+    } ?: false
 
     private fun playPcmBuffer(samples: ShortArray, sampleRate: Int) {
         val audioTrack = AudioTrack.Builder()

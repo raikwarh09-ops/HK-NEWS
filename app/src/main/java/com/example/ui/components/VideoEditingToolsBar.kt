@@ -76,6 +76,9 @@ fun VideoEditingToolsBar(
     onUpdateLayoutMode: (mode: String) -> Unit,
     onToggleSticker: (stickerTag: String) -> Unit,
     onPickSecondaryMedia: (Uri?) -> Unit,
+    onClearSecondaryMedia: () -> Unit = {},
+    onPickPhotoOverlay: (Uri?) -> Unit = {},
+    onClearPhotoOverlay: () -> Unit = {},
     onUpdateAnimationFilter: (String) -> Unit = {},
     onUpdateVideoCrop: (preset: String?, zoom: Float?, panX: Float?, panY: Float?, left: Float?, top: Float?, right: Float?, bottom: Float?) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onResetVideoCrop: () -> Unit = {},
@@ -109,11 +112,18 @@ fun VideoEditingToolsBar(
         }
     }
 
-    // Gallery picker for secondary PIP/Split video
+    // Gallery picker for secondary PIP/Split video or image
     val secondaryMediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        onPickSecondaryMedia(uri)
+        if (uri != null) onPickSecondaryMedia(uri)
+    }
+
+    // Gallery picker for independent Photo-on-Video overlay
+    val photoOverlayPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onPickPhotoOverlay(uri)
     }
 
     Card(
@@ -833,11 +843,11 @@ fun VideoEditingToolsBar(
                     }
                 }
 
-                // TAB 8: LAYOUT (SPLIT SCREEN / PIP)
+                // TAB 8: LAYOUT (SPLIT SCREEN / PIP / PHOTO OVERLAY)
                 8 -> {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "स्क्रीन लेआउट मोड (Anchor + Ground Reporter)",
+                            text = "स्क्रीन लेआउट मोड (वीडियो में वीडियो व फ़ोटो लेयर)",
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
@@ -859,7 +869,7 @@ fun VideoEditingToolsBar(
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (selected) NewsRedPrimary else Color(0xFF0F172A))
                                         .clickable { onUpdateLayoutMode(mode) }
-                                        .padding(vertical = 6.dp),
+                                        .padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -872,19 +882,67 @@ fun VideoEditingToolsBar(
                             }
                         }
 
-                        if (project.layoutMode != "FULLSCREEN") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             OutlinedButton(
                                 onClick = {
                                     secondaryMediaPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                     )
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.weight(1f).height(48.dp),
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Icon(Icons.Default.PictureInPicture, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("ग्राउंड रिपोर्टर / दूसरी फुटेज जोड़ें", fontSize = 11.sp)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    if (!project.secondaryMediaUri.isNullOrBlank()) "PIP बदलें" else "वीडियो में वीडियो",
+                                    fontSize = 10.sp
+                                )
+                            }
+                            if (!project.secondaryMediaUri.isNullOrBlank()) {
+                                Button(
+                                    onClick = onClearSecondaryMedia,
+                                    modifier = Modifier.height(48.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text("हटाएँ 🗑️", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    photoOverlayPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    if (!project.photoOverlayUri.isNullOrBlank()) "फ़ोटो बदलें" else "वीडियो में फ़ोटो",
+                                    fontSize = 10.sp
+                                )
+                            }
+                            if (!project.photoOverlayUri.isNullOrBlank()) {
+                                Button(
+                                    onClick = onClearPhotoOverlay,
+                                    modifier = Modifier.height(48.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text("हटाएँ 🗑️", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }

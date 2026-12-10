@@ -4,6 +4,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.RenderEffect
 import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.media.audiofx.Equalizer
@@ -364,6 +365,8 @@ fun NewsVideoPlayer(
             val shouldPlay = isPlaying && !freezeFrame
             if (shouldPlay && !mp.isPlaying) {
                 mp.start()
+                val norm = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                applyAudioAndSpeedParams(mp, norm)
             } else if (!shouldPlay && mp.isPlaying) {
                 mp.pause()
             }
@@ -389,7 +392,7 @@ fun NewsVideoPlayer(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .clickable { controlsVisible = !controlsVisible }
+            .then(if (showControls) Modifier.clickable { controlsVisible = !controlsVisible } else Modifier)
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
@@ -409,7 +412,14 @@ fun NewsVideoPlayer(
                             } catch (_: Exception) {}
                             isPrepared = false
 
-                            val mp = MediaPlayer()
+                            val mp = MediaPlayer().apply {
+                                setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                        .build()
+                                )
+                            }
                             mediaPlayerRef = mp
                             try {
                                 if (videoUri.scheme == "file" && !videoUri.path.isNullOrBlank()) {
@@ -442,6 +452,7 @@ fun NewsVideoPlayer(
                                     applyAudioAndSpeedParams(preparedMp, 0f)
                                     if (latestIsPlaying && !latestFreeze) {
                                         preparedMp.start()
+                                        applyVoiceDspAudioSession(preparedMp, latestVoiceEffect)
                                     }
                                 }
                                 mp.prepareAsync()
@@ -483,7 +494,7 @@ fun NewsVideoPlayer(
 
         // Overlay Controls (Play/Pause center pill + compact bar spaced clear of bottom headline/ticker)
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = showControls && controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -577,7 +588,14 @@ fun NewsVideoPlayer(
         releaseAudioFx()
         try {
             mediaPlayerRef?.reset()
-            val mp = mediaPlayerRef ?: MediaPlayer().also { mediaPlayerRef = it }
+            val mp = (mediaPlayerRef ?: MediaPlayer().also { mediaPlayerRef = it }).apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+            }
             if (videoUri.scheme == "file" && !videoUri.path.isNullOrBlank()) {
                 mp.setDataSource(videoUri.path)
             } else {
@@ -606,7 +624,10 @@ fun NewsVideoPlayer(
                 currentPositionMs = startPos
                 latestOnPositionUpdate(startPos.toLong(), preparedMp.duration.toLong())
                 applyAudioAndSpeedParams(preparedMp, 0f)
-                if (latestIsPlaying && !latestFreeze) preparedMp.start()
+                if (latestIsPlaying && !latestFreeze) {
+                    preparedMp.start()
+                    applyVoiceDspAudioSession(preparedMp, latestVoiceEffect)
+                }
             }
             mp.prepareAsync()
         } catch (_: Exception) {}

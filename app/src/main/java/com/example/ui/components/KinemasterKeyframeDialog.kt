@@ -63,11 +63,14 @@ fun KinemasterKeyframeDialog(
     totalDurationMs: Long,
     onDismiss: () -> Unit,
     onAddKeyframe: (timeMs: Long, scale: Float, opacity: Float) -> Unit,
+    onJumpPrev: () -> Unit = {},
+    onJumpNext: () -> Unit = {},
+    onClearKeyframes: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (!isOpen) return
 
-    var keyframeCount by remember { mutableIntStateOf(2) }
+    var keyframeCount by remember(isOpen) { mutableIntStateOf(2) }
     var currentScale by remember { mutableFloatStateOf(1.0f) }
     var currentOpacity by remember { mutableFloatStateOf(1.0f) }
 
@@ -146,7 +149,7 @@ fun KinemasterKeyframeDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Diamond keyframe nodes like in KineMaster
-                        repeat(keyframeCount.coerceIn(2, 6)) { idx ->
+                        repeat(keyframeCount.coerceIn(1, 6)) {
                             Box(
                                 modifier = Modifier
                                     .size(12.dp)
@@ -166,14 +169,14 @@ fun KinemasterKeyframeDialog(
                     // Left: Jump keyframe controls
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         IconButton(
-                            onClick = { /* Jump Prev */ },
-                            modifier = Modifier.size(32.dp).background(Color(0xFF1E293B), CircleShape)
+                            onClick = onJumpPrev,
+                            modifier = Modifier.size(48.dp).background(Color(0xFF1E293B), CircleShape)
                         ) {
                             Icon(Icons.Default.FastRewind, contentDescription = "पिछला", tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                         IconButton(
-                            onClick = { /* Jump Next */ },
-                            modifier = Modifier.size(32.dp).background(Color(0xFF1E293B), CircleShape)
+                            onClick = onJumpNext,
+                            modifier = Modifier.size(48.dp).background(Color(0xFF1E293B), CircleShape)
                         ) {
                             Icon(Icons.Default.FastForward, contentDescription = "अगला", tint = Color.White, modifier = Modifier.size(16.dp))
                         }
@@ -188,7 +191,7 @@ fun KinemasterKeyframeDialog(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.height(40.dp)
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -196,10 +199,13 @@ fun KinemasterKeyframeDialog(
                         }
 
                         Button(
-                            onClick = { if (keyframeCount > 1) keyframeCount-- },
+                            onClick = {
+                                keyframeCount = 1
+                                onClearKeyframes()
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.height(40.dp)
                         ) {
                             Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(14.dp))
                             Text("हटाएं", fontSize = 11.sp)
